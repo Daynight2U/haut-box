@@ -1,0 +1,19 @@
+# Gradle / Android
+.gradle/
+build/
+*/build/
+local.properties
+*.iml
+.idea/
+keystore.properties
+*.jks
+*.keystore
+
+# Outputs & caches
+release/
+*.apk
+*.aab
+.DS_Store
+Thumbs.db
+__pycache__/
+*.pyc

@@ -1,0 +1,571 @@
+package cn.edu.haut.hautbox.ui.screens
+
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import cn.edu.haut.hautbox.data.model.GradeItem
+import cn.edu.haut.hautbox.data.model.GradeSummary
+import cn.edu.haut.hautbox.data.model.Term
+import cn.edu.haut.hautbox.data.store.AppUiState
+import cn.edu.haut.hautbox.data.store.HautRepository
+import cn.edu.haut.hautbox.ui.components.EmptyStateCard
+import cn.edu.haut.hautbox.ui.components.GlassCard
+import cn.edu.haut.hautbox.ui.components.GlassIconButton
+import cn.edu.haut.hautbox.ui.components.GlassPickerSheet
+import cn.edu.haut.hautbox.ui.components.GlassPillButton
+import cn.edu.haut.hautbox.ui.components.PageTopPadding
+import cn.edu.haut.hautbox.ui.components.PickerOption
+import cn.edu.haut.hautbox.ui.components.SectionEyebrow
+import cn.edu.haut.hautbox.ui.icons.HautIcons
+import cn.edu.haut.hautbox.ui.theme.LocalHautTokens
+
+@Composable
+fun GradeScreen(
+    state: AppUiState,
+    onLoadTerm: (Term, Boolean) -> Unit,
+    onLoadAll: () -> Unit,
+    initialAllTerms: Boolean = false,
+) {
+    val t = LocalHautTokens.current
+    val options = remember(state.terms, state.activeTerm, state.schedule) { state.gradeTermOptions() }
+
+    var pickedManual by remember { mutableStateOf(initialAllTerms) }
+    var selectedTerm by remember(state.activeTerm?.key, initialAllTerms) {
+        mutableStateOf(if (initialAllTerms) null else state.activeTerm ?: options.firstOrNull())
+    }
+    var filterMode by remember { mutableIntStateOf(0) } // 0 全部 / 1 必修 / 2 选修
+    var showTermPicker by remember { mutableStateOf(false) }
+    var detailItem by remember { mutableStateOf<GradeItem?>(null) }
+
+    val effectiveTerm = if (!pickedManual) state.activeTerm ?: options.firstOrNull() else selectedTerm
+
+    val rawItems = remember(effectiveTerm, state.gradesByTerm, options) {
+        if (effectiveTerm == null) state.gradesOf(options)
+        else state.gradesByTerm[effectiveTerm.key].orEmpty()
+    }
+
+    val filteredItems = remember(rawItems, filterMode) {
+        when (filterMode) {
+            1 -> rawItems.filter { it.nature?.contains("必") == true }
+            2 -> rawItems.filter { it.nature?.contains("选") == true }
+            else -> rawItems
+        }
+    }
+
+    val summary = remember(filteredItems) { GradeSummary.of(filteredItems) }
+    val termPoints = remember(options, state.gradesByTerm) {
+        options.reversed().mapNotNull { term ->
+            val list = state.gradesByTerm[term.key].orEmpty()
+            if (list.isEmpty()) null else term.shortLabel to GradeSummary.of(list).gpa
+        }
+    }
+
+    val syncTime = effectiveTerm?.let { state.gradeAtByTerm[it.key] }
+    val subLine = if (rawItems.isEmpty()) {
+        "暂无成绩"
+    } else {
+        "${summary.count} 门 · ${HautRepository.ageText(syncTime).removePrefix("数据截至 ")}"
+    }
+
+    val pillLabel = when {
+        effectiveTerm == null -> "全部学期"
+        effectiveTerm.key == state.activeTerm?.key -> "本学期"
+        else -> effectiveTerm.shortLabel
+    }
+
+    PageTopPadding {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 20.dp, end = 16.dp, top = 6.dp, bottom = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(text = subLine, fontSize = 12.sp, color = t.textTertiary)
+                Spacer(modifier = Modifier.height(3.dp))
+                Text(
+                    text = "成绩",
+                    fontSize = 29.sp,
+                    fontWeight = FontWeight.Bold,
+                    letterSpacing = (-0.8).sp,
+                    color = t.textPrimary,
+                )
+            }
+            GlassPillButton(
+                label = pillLabel,
+                onClick = { if (options.isNotEmpty()) showTermPicker = true },
+            )
+            Spacer(modifier = Modifier.width(8.dp))
+            GlassIconButton(
+                icon = HautIcons.Refresh,
+                contentDescription = "刷新成绩",
+                onClick = {
+                    if (effectiveTerm == null) onLoadAll() else onLoadTerm(effectiveTerm, true)
+                },
+                size = 36.dp,
+            )
+        }
+
+        if (state.gradeLoading && rawItems.isEmpty()) {
+            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                CircularProgressIndicator(color = t.primary, strokeWidth = 2.5.dp)
+            }
+        } else {
+            LazyColumn(
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 2.dp, bottom = 110.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                if (rawItems.isNotEmpty()) {
+                    item {
+                        GpaHeroCard(
+                            summary = summary,
+                            trendPoints = if (effectiveTerm == null && termPoints.size >= 2) termPoints else emptyList(),
+                        )
+                    }
+                    item {
+                        Row(
+                            modifier = Modifier.padding(top = 4.dp, bottom = 2.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            listOf("全部", "必修", "选修").forEachIndexed { idx, label ->
+                                val sel = filterMode == idx
+                                Surface(
+                                    onClick = { filterMode = idx },
+                                    shape = CircleShape,
+                                    color = if (sel) t.primary.copy(alpha = if (t.isDark) 0.22f else 0.13f) else t.panelStrong,
+                                    border = androidx.compose.foundation.BorderStroke(
+                                        0.8.dp,
+                                        if (sel) t.primary.copy(alpha = 0.45f) else t.border,
+                                    ),
+                                ) {
+                                    Text(
+                                        text = label,
+                                        fontSize = 12.sp,
+                                        fontWeight = if (sel) FontWeight.SemiBold else FontWeight.Medium,
+                                        color = if (sel) t.primary else t.textSecondary,
+                                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if (filteredItems.isEmpty()) {
+                    item {
+                        EmptyStateCard(
+                            icon = HautIcons.Grade,
+                            title = if (effectiveTerm == null) "还没有成绩记录" else "${effectiveTerm.displayLabel} 暂无成绩",
+                            subtitle = "教务系统出分后会按学期保存在本地，点击右上角可强制刷新。",
+                            actionLabel = "刷新查分",
+                            onAction = {
+                                if (effectiveTerm == null) onLoadAll() else onLoadTerm(effectiveTerm, true)
+                            },
+                        )
+                    }
+                } else if (effectiveTerm != null) {
+                    items(filteredItems) { item ->
+                        GradeRowCard(item = item, onClick = { detailItem = item })
+                    }
+                } else {
+                    for (term in options) {
+                        val termList = state.gradesByTerm[term.key].orEmpty().let { list ->
+                            when (filterMode) {
+                                1 -> list.filter { it.nature?.contains("必") == true }
+                                2 -> list.filter { it.nature?.contains("选") == true }
+                                else -> list
+                            }
+                        }
+                        if (termList.isNotEmpty()) {
+                            item { SectionEyebrow(term.displayLabel) }
+                            items(termList) { item ->
+                                GradeRowCard(item = item, onClick = { detailItem = item })
+                            }
+                        }
+                    }
+                }
+                item { Spacer(modifier = Modifier.navigationBarsPadding()) }
+            }
+        }
+    }
+
+    if (showTermPicker) {
+        GlassPickerSheet(
+            title = "选择学期",
+            options = buildList {
+                add(
+                    PickerOption<Term?>(
+                        label = "跳转到本学期",
+                        value = state.activeTerm,
+                        hint = state.activeTerm?.shortLabel,
+                        selected = effectiveTerm?.key == state.activeTerm?.key,
+                        dividerAfter = true,
+                    ),
+                )
+                add(
+                    PickerOption<Term?>(
+                        label = "全部学期（汇总 GPA 与趋势）",
+                        value = null,
+                        selected = effectiveTerm == null,
+                        dividerAfter = true,
+                    ),
+                )
+                for (term in options) {
+                    add(
+                        PickerOption<Term?>(
+                            label = term.displayLabel,
+                            value = term,
+                            selected = effectiveTerm?.key == term.key,
+                        ),
+                    )
+                }
+            },
+            onSelect = { picked ->
+                pickedManual = true
+                selectedTerm = picked
+                showTermPicker = false
+                if (picked == null) onLoadAll() else onLoadTerm(picked, false)
+            },
+            onDismiss = { showTermPicker = false },
+        )
+    }
+
+    detailItem?.let { item ->
+        GradeDetailSheet(item = item, onDismiss = { detailItem = null })
+    }
+}
+
+@Composable
+private fun GpaHeroCard(
+    summary: GradeSummary,
+    trendPoints: List<Pair<String, Double>>,
+) {
+    val t = LocalHautTokens.current
+    GlassCard(
+        radius = 26.dp,
+        padding = PaddingValues(20.dp),
+        accentTint = t.primary,
+        strong = true,
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column {
+                Text(
+                    text = "平均学分绩点",
+                    fontSize = 11.5.sp,
+                    letterSpacing = 0.8.sp,
+                    color = t.textTertiary,
+                )
+                Spacer(modifier = Modifier.height(4.dp))
+                Row(verticalAlignment = Alignment.Bottom) {
+                    Text(
+                        text = "%.2f".format(summary.gpa),
+                        fontSize = 40.sp,
+                        lineHeight = 42.sp,
+                        fontWeight = FontWeight.Bold,
+                        letterSpacing = (-1.4).sp,
+                        color = t.textPrimary,
+                    )
+                    Spacer(modifier = Modifier.width(5.dp))
+                    Text(
+                        text = "/ 5.0",
+                        fontSize = 13.sp,
+                        color = t.textTertiary,
+                        modifier = Modifier.padding(bottom = 5.dp),
+                    )
+                }
+            }
+            Spacer(modifier = Modifier.weight(1f))
+            Column(
+                horizontalAlignment = Alignment.End,
+                verticalArrangement = Arrangement.spacedBy(7.dp),
+            ) {
+                MetricLine("已修学分", "%.1f".format(summary.credits))
+                MetricLine("加权均分", summary.averageScore?.let { "%.1f".format(it) } ?: "—")
+                MetricLine("课程总数", "${summary.count} 门")
+            }
+        }
+
+        if (trendPoints.size >= 2) {
+            Spacer(modifier = Modifier.height(16.dp))
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(t.well.copy(alpha = if (t.isDark) 0.72f else 0.85f))
+                    .padding(horizontal = 14.dp, vertical = 12.dp),
+            ) {
+                Column {
+                    Text(
+                        text = "学期 GPA 趋势",
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = t.textTertiary,
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+                    GpaSparkline(points = trendPoints)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun MetricLine(label: String, value: String) {
+    val t = LocalHautTokens.current
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Text(text = label, fontSize = 11.5.sp, color = t.textTertiary)
+        Spacer(modifier = Modifier.width(8.dp))
+        Text(
+            text = value,
+            fontSize = 14.5.sp,
+            fontWeight = FontWeight.SemiBold,
+            color = t.textPrimary,
+        )
+    }
+}
+
+@Composable
+private fun GpaSparkline(points: List<Pair<String, Double>>) {
+    val t = LocalHautTokens.current
+    val lineColor = t.primary
+    val minGpa = (points.minOf { it.second } - 0.3).coerceAtLeast(0.0)
+    val maxGpa = (points.maxOf { it.second } + 0.3).coerceAtMost(5.0)
+    val span = (maxGpa - minGpa).coerceAtLeast(0.5)
+
+    Column {
+        Canvas(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(64.dp)
+                .padding(horizontal = 12.dp, vertical = 6.dp),
+        ) {
+            val stepX = if (points.size <= 1) 0f else size.width / (points.size - 1)
+            val coords = points.mapIndexed { idx, (_, gpa) ->
+                val x = idx * stepX
+                val yNorm = ((gpa - minGpa) / span).toFloat().coerceIn(0f, 1f)
+                val y = size.height * (1f - yNorm)
+                Offset(x, y)
+            }
+
+            val linePath = Path().apply {
+                coords.forEachIndexed { i, pt ->
+                    if (i == 0) moveTo(pt.x, pt.y) else lineTo(pt.x, pt.y)
+                }
+            }
+            val fillPath = Path().apply {
+                addPath(linePath)
+                lineTo(coords.last().x, size.height)
+                lineTo(coords.first().x, size.height)
+                close()
+            }
+            drawPath(
+                path = fillPath,
+                brush = Brush.verticalGradient(
+                    listOf(lineColor.copy(alpha = 0.28f), Color.Transparent),
+                ),
+            )
+            drawPath(
+                path = linePath,
+                color = lineColor,
+                style = Stroke(width = 2.4.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round),
+            )
+            for (pt in coords) {
+                drawCircle(color = lineColor, radius = 4.dp.toPx(), center = pt)
+                drawCircle(color = Color.White, radius = 2.dp.toPx(), center = pt)
+            }
+        }
+        Spacer(modifier = Modifier.height(4.dp))
+        Row(modifier = Modifier.fillMaxWidth()) {
+            for ((label, gpa) in points) {
+                Column(
+                    modifier = Modifier.weight(1f),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    Text(
+                        text = "%.2f".format(gpa),
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = t.primary,
+                    )
+                    Text(
+                        text = label,
+                        fontSize = 9.5.sp,
+                        color = t.textTertiary,
+                        textAlign = TextAlign.Center,
+                        maxLines = 1,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun GradeRowCard(
+    item: GradeItem,
+    onClick: () -> Unit,
+) {
+    val t = LocalHautTokens.current
+    val num = item.score?.toDoubleOrNull()
+    val scoreColor = when {
+        num == null -> if (item.isPass == false) t.danger else if (item.isPass == true) t.success else t.textSecondary
+        num >= 90 -> t.success
+        num >= 60 -> t.primary
+        else -> t.danger
+    }
+
+    GlassCard(
+        radius = 18.dp,
+        padding = PaddingValues(horizontal = 15.dp, vertical = 13.dp),
+        onClick = onClick,
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = item.name,
+                    fontSize = 14.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = t.textPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Spacer(modifier = Modifier.height(4.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (!item.nature.isNullOrBlank()) {
+                        Text(text = item.nature, fontSize = 11.5.sp, color = t.textTertiary)
+                    }
+                    if (item.credit != null) {
+                        val crTxt = if (item.credit % 1.0 == 0.0) item.credit.toInt().toString() else "%.1f".format(item.credit)
+                        Text(text = "$crTxt 学分", fontSize = 11.5.sp, color = t.textTertiary)
+                    }
+                    if (item.gpa != null) {
+                        Text(text = "绩点 ${item.gpa}", fontSize = 11.5.sp, color = t.textTertiary)
+                    }
+                }
+            }
+            Spacer(modifier = Modifier.width(12.dp))
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(scoreColor.copy(alpha = if (t.isDark) 0.16f else 0.10f))
+                    .border(0.6.dp, scoreColor.copy(alpha = 0.28f), RoundedCornerShape(12.dp))
+                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = item.score ?: "—",
+                    fontSize = if (num != null) 18.sp else 14.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = scoreColor,
+                )
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun GradeDetailSheet(
+    item: GradeItem,
+    onDismiss: () -> Unit,
+) {
+    val t = LocalHautTokens.current
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        containerColor = if (t.isDark) Color(0xFF10192E) else Color(0xFFFDFEFF),
+        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 22.dp)
+                .padding(bottom = 28.dp),
+        ) {
+            Text(
+                text = item.name,
+                fontSize = 19.sp,
+                fontWeight = FontWeight.Bold,
+                color = t.textPrimary,
+            )
+            if (!item.termLabel.isNullOrBlank()) {
+                Spacer(modifier = Modifier.height(3.dp))
+                Text(text = item.termLabel, fontSize = 12.sp, color = t.textTertiary)
+            }
+            Spacer(modifier = Modifier.height(16.dp))
+            val rows = listOfNotNull(
+                "最终成绩" to (item.score ?: "—"),
+                item.gpa?.let { "课程绩点" to it.toString() },
+                item.credit?.let { "学分" to it.toString() },
+                item.nature?.let { "课程性质" to it },
+                item.category?.let { "课程类别" to it },
+                item.teacher?.let { "任课教师" to it },
+                item.examType?.let { "考核性质" to it },
+                item.courseCode?.let { "课程代码" to it },
+            )
+            for ((k, v) in rows) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 7.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text(text = k, fontSize = 13.sp, color = t.textTertiary)
+                    Text(text = v, fontSize = 13.5.sp, fontWeight = FontWeight.Medium, color = t.textPrimary)
+                }
+            }
+        }
+    }
+}

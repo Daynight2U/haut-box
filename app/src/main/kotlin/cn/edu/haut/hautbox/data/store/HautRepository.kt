@@ -1,0 +1,909 @@
+package cn.edu.haut.hautbox.data.store
+
+import android.content.Context
+import android.content.Intent
+import android.content.SharedPreferences
+import android.net.ConnectivityManager
+import android.net.Uri
+import android.os.PowerManager
+import android.provider.Settings
+import cn.edu.haut.hautbox.core.auth.ZfAuth
+import cn.edu.haut.hautbox.core.calendar.PeriodTimes
+import cn.edu.haut.hautbox.core.calendar.TermCalendar
+import cn.edu.haut.hautbox.core.net.ZfException
+import cn.edu.haut.hautbox.core.net.ZfHttp
+import cn.edu.haut.hautbox.core.security.SecureStore
+import cn.edu.haut.hautbox.data.api.ZfApi
+import cn.edu.haut.hautbox.data.cache.JsonCache
+import cn.edu.haut.hautbox.data.demo.DemoData
+import cn.edu.haut.hautbox.data.model.Course
+import cn.edu.haut.hautbox.data.model.ExamItem
+import cn.edu.haut.hautbox.data.model.GradeItem
+import cn.edu.haut.hautbox.data.model.ScheduleData
+import cn.edu.haut.hautbox.data.model.Term
+import cn.edu.haut.hautbox.widget.ClassReminder
+import cn.edu.haut.hautbox.widget.WidgetData
+import cn.edu.haut.hautbox.widget.WidgetRenderer
+import cn.edu.haut.hautbox.wifi.AuthConfig
+import cn.edu.haut.hautbox.wifi.PortalProbe
+import cn.edu.haut.hautbox.wifi.SrunAuth
+import cn.edu.haut.hautbox.wifi.WifiAuthService
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
+import java.time.Instant
+import java.time.LocalDate
+import java.time.LocalDateTime
+import java.time.ZoneId
+import java.util.Calendar
+import java.util.concurrent.TimeUnit
+
+enum class ThemeSetting(val label: String) {
+    SYSTEM("跟随系统"),
+    LIGHT("浅色"),
+    DARK("深色"),
+}
+
+enum class VisualStyle(val label: String) {
+    LIQUID_GLASS("极光玻璃"),
+    CRISP("清风极简"),
+}
+
+data class AppUiState(
+    val initialized: Boolean = false,
+    val loggedIn: Boolean = false,
+    val demoMode: Boolean = false,
+    val studentName: String? = null,
+    val studentId: String? = null,
+    val schedule: ScheduleData? = null,
+    val exams: List<ExamItem> = emptyList(),
+    val grades: List<GradeItem> = emptyList(),
+    val gradesByTerm: Map<String, List<GradeItem>> = emptyMap(),
+    val terms: List<Term> = emptyList(),
+    val activeTerm: Term? = null,
+    val loading: Boolean = false,
+    val gradeLoading: Boolean = false,
+    val offline: Boolean = false,
+    val error: String? = null,
+    val scheduleAtMillis: Long? = null,
+    val examAtMillis: Long? = null,
+    val gradeAtByTerm: Map<String, Long> = emptyMap(),
+    val themeSetting: ThemeSetting = ThemeSetting.DARK,
+    val visualStyle: VisualStyle = VisualStyle.LIQUID_GLASS,
+    val blurTier: Int = 1,
+    val periods: List<Pair<String, String>> = PeriodTimes.defaults,
+    val termStartOverride: LocalDate? = null,
+    val classRemind: Boolean = true,
+    val wifiSsid: String = "",
+    val wifiUser: String = "",
+    val wifiPass: String = "",
+    val wifiHost: String = AuthConfig.DEFAULT_HOST,
+    val wifiPort: String = AuthConfig.DEFAULT_PORT,
+    val wifiAcId: String = AuthConfig.DEFAULT_AC_ID,
+    val wifiAutoAuth: Boolean = false,
+    val wifiAutoDiscover: Boolean = true,
+) {
+    val hasSessionOrDemo: Boolean get() = loggedIn || demoMode
+
+    fun gradeTermOptions(): List<Term> {
+        val base = if (terms.isEmpty()) listOfNotNull(activeTerm) else terms
+        val year = schedule?.student?.grade?.toIntOrNull() ?: 2024
+        return base
+            .filter { (it.xnm.toIntOrNull() ?: 0) >= year - 1 }
+            .sortedWith(
+                compareByDescending<Term> { it.xnm.toIntOrNull() ?: 0 }
+                    .thenByDescending { it.xqm.toIntOrNull() ?: 0 },
+            )
+            .take(8)
+    }
+
+    fun gradesOf(list: Iterable<Term>): List<GradeItem> = buildList {
+        for (t in list) {
+            gradesByTerm[t.key]?.let { addAll(it) }
+        }
+    }
+}
+
+class HautRepository(context: Context) {
+    private val appCtx = context.applicationContext
+    private val prefs: SharedPreferences = appCtx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    private val cache = JsonCache(prefs)
+    private val secure = SecureStore(appCtx, SECURE_PREFS)
+    private val wifiCfg = AuthConfig(appCtx)
+
+    private val http = ZfHttp()
+    private val api = ZfApi(http)
+    private val auth = ZfAuth(http)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+
+    private val _state = MutableStateFlow(AppUiState())
+    val state: StateFlow<AppUiState> = _state.asStateFlow()
+
+    private var customCourses: List<Course> = emptyList()
+
+    fun initialize() {
+        if (_state.value.initialized) return
+
+        val theme = when (prefs.getString("themeSetting", "DARK")) {
+            "LIGHT" -> ThemeSetting.LIGHT
+            "SYSTEM" -> ThemeSetting.SYSTEM
+            else -> ThemeSetting.DARK
+        }
+        val style = when (prefs.getString("visualStyle", "LIQUID_GLASS")) {
+            "CRISP" -> VisualStyle.CRISP
+            else -> VisualStyle.LIQUID_GLASS
+        }
+        val blur = prefs.getInt("blurTier", 1).coerceIn(0, 2)
+        val periods = PeriodTimes.decode(prefs.getString("periods", null))
+        val overrideDate = prefs.getString("termStartOverride", null)?.let {
+            runCatching { LocalDate.parse(it) }.getOrNull()
+        }
+        val classRemind = prefs.getBoolean("classRemind", true)
+        customCourses = loadCustomCourses()
+
+        val savedStudentId = prefs.getString("studentId", null)
+        val savedStudentName = prefs.getString("studentName", null)
+        val restoredSession = restoreCookies()
+
+        _state.update {
+            it.copy(
+                initialized = true,
+                loggedIn = restoredSession,
+                studentId = savedStudentId,
+                studentName = savedStudentName,
+                themeSetting = theme,
+                visualStyle = style,
+                blurTier = blur,
+                periods = periods,
+                termStartOverride = overrideDate,
+                classRemind = classRemind,
+                wifiSsid = wifiCfg.ssid,
+                wifiUser = wifiCfg.user.ifEmpty { savedStudentId.orEmpty() },
+                wifiPass = wifiCfg.pass,
+                wifiHost = wifiCfg.host,
+                wifiPort = wifiCfg.port,
+                wifiAcId = wifiCfg.acId,
+                wifiAutoAuth = wifiCfg.enabled,
+                wifiAutoDiscover = wifiCfg.autoDiscover,
+            )
+        }
+
+        if (restoredSession) {
+            val term = loadSavedTerm() ?: TermCalendar.currentTerm()
+            _state.update { it.copy(activeTerm = term) }
+            hydrateFromCache(term)
+            scope.launch { refreshAll(silent = true) }
+            ClassReminder.setEnabled(appCtx, classRemind)
+        }
+    }
+
+    // ---------------------------------------------------------------- 登录 / 登出 / 演示
+    suspend fun login(username: String, password: String): Boolean {
+        _state.update { it.copy(loading = true, error = null) }
+        return try {
+            withContext(Dispatchers.IO) { auth.login(username, password) }
+            persistCookies()
+            prefs.edit()
+                .putString("studentId", username)
+                .apply()
+            cache.clearAll()
+            val cur = TermCalendar.currentTerm()
+            _state.update {
+                it.copy(
+                    loggedIn = true,
+                    demoMode = false,
+                    studentId = username,
+                    activeTerm = cur,
+                    wifiUser = it.wifiUser.ifEmpty { username },
+                    gradesByTerm = emptyMap(),
+                    grades = emptyList(),
+                    exams = emptyList(),
+                    schedule = null,
+                    error = null,
+                )
+            }
+            refreshAll(force = true, silent = false, term = cur)
+            true
+        } catch (e: ZfException) {
+            _state.update { it.copy(loggedIn = false, loading = false, error = e.message) }
+            false
+        } catch (e: Exception) {
+            _state.update { it.copy(loggedIn = false, loading = false, error = "登录出错：${e.message}") }
+            false
+        }
+    }
+
+    fun logout() {
+        scope.launch(Dispatchers.IO) { auth.logout() }
+        secure.remove("zf_cookies")
+        cache.clearAll()
+        WidgetData.clear(appCtx)
+        WidgetRenderer.updateAll(appCtx)
+        ClassReminder.cancelAll(appCtx)
+        _state.update {
+            it.copy(
+                loggedIn = false,
+                demoMode = false,
+                schedule = null,
+                exams = emptyList(),
+                grades = emptyList(),
+                gradesByTerm = emptyMap(),
+                terms = emptyList(),
+                activeTerm = null,
+                offline = false,
+                error = null,
+                scheduleAtMillis = null,
+                examAtMillis = null,
+                gradeAtByTerm = emptyMap(),
+            )
+        }
+    }
+
+    fun enterDemoMode() {
+        val term = DemoData.currentTerm
+        val demoSch = applyCalendarAndCustom(DemoData.schedule(term), term)
+        val demoExams = DemoData.exams().sortedWith(examComparator)
+        val demoGradesMap = DemoData.gradesByTerm()
+        val nowMs = System.currentTimeMillis()
+        _state.update {
+            it.copy(
+                demoMode = true,
+                loggedIn = false,
+                studentName = demoSch.student.name,
+                studentId = demoSch.student.id,
+                schedule = demoSch,
+                exams = demoExams,
+                gradesByTerm = demoGradesMap,
+                grades = demoGradesMap[term.key].orEmpty(),
+                terms = DemoData.terms,
+                activeTerm = term,
+                offline = false,
+                loading = false,
+                error = null,
+                scheduleAtMillis = nowMs,
+                examAtMillis = nowMs,
+                gradeAtByTerm = DemoData.terms.associate { t -> t.key to nowMs },
+            )
+        }
+        pushWidgetSnapshot(demoSch, term)
+    }
+
+    // ---------------------------------------------------------------- 数据刷新与缓存
+    suspend fun refreshAll(force: Boolean = false, silent: Boolean = false, term: Term? = null) {
+        val s = _state.value
+        if (s.demoMode) {
+            enterDemoMode()
+            return
+        }
+        if (!s.loggedIn) return
+
+        val targetTerm = term ?: s.activeTerm ?: TermCalendar.currentTerm()
+        prefs.edit().putString("activeTerm", targetTerm.key).apply()
+        if (s.activeTerm?.key != targetTerm.key) {
+            _state.update { it.copy(activeTerm = targetTerm) }
+            hydrateFromCache(targetTerm)
+        }
+
+        if (!silent) {
+            _state.update { it.copy(loading = true, error = null) }
+        }
+
+        var anyError = false
+        var latestSchedule = _state.value.schedule
+
+        // 1. 课表
+        if (force || !cache.isFresh("schedule", targetTerm.key, ttlOf("schedule"))) {
+            try {
+                val res = withContext(Dispatchers.IO) {
+                    api.fetchSchedule(xnm = targetTerm.xnm, xqm = targetTerm.xqm)
+                }
+                val now = System.currentTimeMillis()
+                cache.put("schedule", targetTerm.key, res.raw, now)
+                latestSchedule = applyCalendarAndCustom(res.data, targetTerm)
+                latestSchedule.student.name?.let { nm ->
+                    prefs.edit().putString("studentName", nm).apply()
+                }
+                _state.update {
+                    it.copy(
+                        schedule = latestSchedule,
+                        studentName = latestSchedule.student.name ?: it.studentName,
+                        scheduleAtMillis = now,
+                    )
+                }
+                pushWidgetSnapshot(latestSchedule, targetTerm)
+            } catch (e: ZfException) {
+                handleZfError(e)
+                anyError = true
+            } catch (e: Exception) {
+                _state.update { it.copy(error = "课表加载失败：${e.message}") }
+                anyError = true
+            }
+        }
+
+        // 2. 学期列表
+        if (force || _state.value.terms.isEmpty() || !cache.isFresh("terms", "all", ttlOf("terms"))) {
+            try {
+                val list = withContext(Dispatchers.IO) { api.fetchTerms() }
+                if (list.isNotEmpty()) {
+                    val arr = JSONArray().apply { list.forEach { put(it.toJson()) } }.toString()
+                    cache.put("terms", "all", arr)
+                    _state.update { it.copy(terms = list) }
+                }
+            } catch (_: Exception) {
+            }
+        }
+
+        // 3. 考试（严格隔离到 targetTerm）
+        if (force || !cache.isFresh("exam", targetTerm.key, ttlOf("exam"))) {
+            try {
+                val res = withContext(Dispatchers.IO) {
+                    api.fetchExams(xnm = targetTerm.xnm, xqm = targetTerm.xqm)
+                }
+                val now = System.currentTimeMillis()
+                cache.put("exam", targetTerm.key, res.raw, now)
+                _state.update {
+                    it.copy(
+                        exams = res.data.sortedWith(examComparator),
+                        examAtMillis = now,
+                    )
+                }
+            } catch (e: ZfException) {
+                if (e.code == "session") handleZfError(e)
+                anyError = true
+            } catch (_: Exception) {
+                anyError = true
+            }
+        }
+
+        // 4. 成绩
+        if (force || !cache.isFresh("grade", targetTerm.key, ttlOf("grade", isActiveTerm = true))) {
+            loadGrades(targetTerm, force = true, quiet = true)
+        }
+
+        _state.update {
+            it.copy(
+                loading = false,
+                offline = anyError && latestSchedule != null,
+            )
+        }
+    }
+
+    suspend fun switchTerm(term: Term) {
+        if (_state.value.demoMode) {
+            val sch = applyCalendarAndCustom(DemoData.schedule(term), term)
+            _state.update {
+                it.copy(
+                    activeTerm = term,
+                    schedule = sch,
+                    exams = if (term.key == DemoData.currentTerm.key) DemoData.exams() else emptyList(),
+                    grades = DemoData.gradesByTerm()[term.key].orEmpty(),
+                )
+            }
+            return
+        }
+        _state.update { it.copy(activeTerm = term, loading = true) }
+        hydrateFromCache(term)
+        refreshAll(force = true, silent = false, term = term)
+    }
+
+    suspend fun loadGrades(term: Term, force: Boolean = false, quiet: Boolean = false) {
+        if (_state.value.demoMode) return
+        val isActive = term.key == _state.value.activeTerm?.key
+        val ttl = ttlOf("grade", isActiveTerm = isActive)
+
+        if (!force && cache.isFresh("grade", term.key, ttl)) {
+            cache.get("grade", term.key)?.let { cached ->
+                runCatching {
+                    val list = ZfApi.parseGrades(cached.raw, termKey = term.key, termLabel = term.displayLabel)
+                    applyGrades(term, list, cached.atMillis)
+                    return
+                }
+            }
+        }
+
+        if (!quiet) _state.update { it.copy(gradeLoading = true) }
+        try {
+            val res = withContext(Dispatchers.IO) {
+                api.fetchGrades(xnm = term.xnm, xqm = term.xqm)
+            }
+            val now = System.currentTimeMillis()
+            cache.put("grade", term.key, res.raw, now)
+            applyGrades(term, res.data, now)
+            maybeNotifyNewGrades(term, res.data)
+        } catch (e: ZfException) {
+            val fallback = cache.get("grade", term.key)
+            if (fallback != null) {
+                runCatching {
+                    val list = ZfApi.parseGrades(fallback.raw, termKey = term.key, termLabel = term.displayLabel)
+                    applyGrades(term, list, fallback.atMillis)
+                }
+            } else if (e.code == "session") {
+                handleZfError(e)
+            }
+        } catch (_: Exception) {
+        } finally {
+            if (!quiet) _state.update { it.copy(gradeLoading = false) }
+        }
+    }
+
+    suspend fun loadAllGrades() {
+        if (_state.value.demoMode) return
+        val options = _state.value.gradeTermOptions()
+        _state.update { it.copy(gradeLoading = true) }
+        for (t in options) {
+            val isActive = t.key == _state.value.activeTerm?.key
+            if (!cache.isFresh("grade", t.key, ttlOf("grade", isActiveTerm = isActive))) {
+                loadGrades(t, force = true, quiet = true)
+            } else {
+                cache.get("grade", t.key)?.let { cached ->
+                    runCatching {
+                        val list = ZfApi.parseGrades(cached.raw, termKey = t.key, termLabel = t.displayLabel)
+                        applyGrades(t, list, cached.atMillis)
+                    }
+                }
+            }
+        }
+        _state.update { it.copy(gradeLoading = false) }
+    }
+
+    // ---------------------------------------------------------------- 自定义课程
+    fun addCustomCourse(
+        name: String,
+        room: String,
+        teacher: String,
+        day: Int,
+        startPeriod: Int,
+        endPeriod: Int,
+        weeks: Set<Int>,
+        rawWeeks: String,
+    ) {
+        val course = Course(
+            id = "custom-${System.currentTimeMillis()}",
+            name = name.trim(),
+            teacher = teacher.trim().ifEmpty { null },
+            room = room.trim().ifEmpty { null },
+            day = day.coerceIn(1, 7),
+            startPeriod = startPeriod.coerceIn(1, 12),
+            endPeriod = maxOf(startPeriod, endPeriod).coerceIn(1, 12),
+            weeks = weeks,
+            rawWeeks = rawWeeks.trim().ifEmpty { null },
+            nature = "自定义",
+            isCustom = true,
+        )
+        customCourses = customCourses + course
+        saveCustomCourses(customCourses)
+        reapplyScheduleWithCustom()
+    }
+
+    fun removeCustomCourse(courseId: String) {
+        customCourses = customCourses.filterNot { it.id == courseId }
+        saveCustomCourses(customCourses)
+        reapplyScheduleWithCustom()
+    }
+
+    private fun reapplyScheduleWithCustom() {
+        val cur = _state.value.schedule ?: return
+        val term = _state.value.activeTerm ?: cur.term ?: TermCalendar.currentTerm()
+        val base = cur.courses.filterNot { it.isCustom }
+        val updated = cur.copy(courses = base + customCourses)
+        _state.update { it.copy(schedule = updated) }
+        pushWidgetSnapshot(updated, term)
+    }
+
+    // ---------------------------------------------------------------- 偏好设置
+    fun setThemeSetting(setting: ThemeSetting) {
+        prefs.edit().putString("themeSetting", setting.name).apply()
+        _state.update { it.copy(themeSetting = setting) }
+    }
+
+    fun setVisualStyle(style: VisualStyle) {
+        prefs.edit().putString("visualStyle", style.name).apply()
+        _state.update { it.copy(visualStyle = style) }
+    }
+
+    fun setBlurTier(tier: Int) {
+        val clean = tier.coerceIn(0, 2)
+        prefs.edit().putInt("blurTier", clean).apply()
+        _state.update { it.copy(blurTier = clean) }
+    }
+
+    fun setPeriod(index: Int, start: String, end: String) {
+        val list = _state.value.periods.toMutableList()
+        if (index !in list.indices) return
+        list[index] = start to end
+        prefs.edit().putString("periods", PeriodTimes.encode(list)).apply()
+        _state.update { it.copy(periods = list) }
+        val sch = _state.value.schedule
+        val t = _state.value.activeTerm
+        if (sch != null && t != null) pushWidgetSnapshot(sch, t)
+    }
+
+    fun resetPeriods() {
+        prefs.edit().remove("periods").apply()
+        _state.update { it.copy(periods = PeriodTimes.defaults) }
+        val sch = _state.value.schedule
+        val t = _state.value.activeTerm
+        if (sch != null && t != null) pushWidgetSnapshot(sch, t)
+    }
+
+    fun setTermStartOverride(date: LocalDate?) {
+        if (date == null) {
+            prefs.edit().remove("termStartOverride").apply()
+        } else {
+            prefs.edit().putString("termStartOverride", date.toString()).apply()
+        }
+        _state.update { it.copy(termStartOverride = date) }
+        val sch = _state.value.schedule
+        val t = _state.value.activeTerm
+        if (sch != null && t != null) {
+            val refreshed = applyCalendarAndCustom(sch.copy(courses = sch.courses.filterNot { it.isCustom }), t)
+            _state.update { it.copy(schedule = refreshed) }
+            pushWidgetSnapshot(refreshed, t)
+        }
+    }
+
+    fun setClassRemind(enabled: Boolean) {
+        prefs.edit().putBoolean("classRemind", enabled).apply()
+        _state.update { it.copy(classRemind = enabled) }
+        ClassReminder.setEnabled(appCtx, enabled)
+    }
+
+    fun clearCache() {
+        cache.clearAll()
+        val cur = _state.value.activeTerm
+        _state.update {
+            it.copy(
+                scheduleAtMillis = null,
+                examAtMillis = null,
+                gradeAtByTerm = emptyMap(),
+            )
+        }
+        if (_state.value.loggedIn && cur != null) {
+            scope.launch { refreshAll(force = true, term = cur) }
+        }
+    }
+
+    // ---------------------------------------------------------------- 校园网操作
+    fun updateWifiConfig(
+        ssid: String = _state.value.wifiSsid,
+        user: String = _state.value.wifiUser,
+        pass: String = _state.value.wifiPass,
+        host: String = _state.value.wifiHost,
+        port: String = _state.value.wifiPort,
+        acId: String = _state.value.wifiAcId,
+        autoDiscover: Boolean = _state.value.wifiAutoDiscover,
+    ) {
+        wifiCfg.ssid = ssid.trim()
+        wifiCfg.user = user.trim()
+        wifiCfg.pass = pass
+        wifiCfg.host = host.trim().ifEmpty { AuthConfig.DEFAULT_HOST }
+        wifiCfg.port = port.trim().ifEmpty { AuthConfig.DEFAULT_PORT }
+        wifiCfg.acId = acId.trim().ifEmpty { AuthConfig.DEFAULT_AC_ID }
+        wifiCfg.autoDiscover = autoDiscover
+
+        _state.update {
+            it.copy(
+                wifiSsid = wifiCfg.ssid,
+                wifiUser = wifiCfg.user,
+                wifiPass = pass,
+                wifiHost = wifiCfg.host,
+                wifiPort = wifiCfg.port,
+                wifiAcId = wifiCfg.acId,
+                wifiAutoDiscover = autoDiscover,
+            )
+        }
+    }
+
+    fun setWifiAutoAuth(enabled: Boolean): Pair<Boolean, String?> {
+        if (enabled && (_state.value.wifiUser.isBlank() || _state.value.wifiPass.isBlank())) {
+            return false to "请先填写校园网账号和密码，再开启自动认证"
+        }
+        updateWifiConfig()
+        wifiCfg.enabled = enabled
+        _state.update { it.copy(wifiAutoAuth = enabled) }
+        if (enabled) {
+            WifiAuthService.start(appCtx)
+        } else {
+            WifiAuthService.stop(appCtx)
+        }
+        return true to null
+    }
+
+    suspend fun detectWifiGateway(): PortalProbe.Gateway? = withContext(Dispatchers.IO) {
+        val cm = appCtx.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+        val net = PortalProbe.wifiNetwork(cm)
+        val gw = PortalProbe.discover(
+            cm = cm,
+            network = net,
+            fallbackHost = wifiCfg.host,
+            fallbackPort = wifiCfg.port,
+            fallbackAcId = wifiCfg.acId,
+        )
+        wifiCfg.host = gw.host
+        wifiCfg.port = gw.port
+        gw.acId?.let { wifiCfg.acId = it }
+        _state.update {
+            it.copy(
+                wifiHost = gw.host,
+                wifiPort = gw.port,
+                wifiAcId = gw.acId ?: it.wifiAcId,
+            )
+        }
+        gw
+    }
+
+    suspend fun authWifiNow(): SrunAuth.Result = withContext(Dispatchers.IO) {
+        updateWifiConfig()
+        val cm = appCtx.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+        val net = PortalProbe.wifiNetwork(cm)
+        val gw = if (wifiCfg.autoDiscover) {
+            PortalProbe.discover(cm, net, wifiCfg.host, wifiCfg.port, wifiCfg.acId)
+        } else {
+            PortalProbe.Gateway(wifiCfg.host, wifiCfg.port, wifiCfg.acId)
+        }
+        if (wifiCfg.autoDiscover) {
+            wifiCfg.host = gw.host
+            wifiCfg.port = gw.port
+            gw.acId?.let { wifiCfg.acId = it }
+            _state.update {
+                it.copy(
+                    wifiHost = gw.host,
+                    wifiPort = gw.port,
+                    wifiAcId = gw.acId ?: it.wifiAcId,
+                )
+            }
+        }
+        SrunAuth.login(
+            host = gw.host,
+            port = gw.port,
+            acId = gw.acId ?: wifiCfg.acId,
+            user = wifiCfg.user,
+            pass = wifiCfg.pass,
+            network = net,
+        )
+    }
+
+    fun getPortalUrl(): String = PortalProbe.portalPage(
+        PortalProbe.Gateway(wifiCfg.host, wifiCfg.port, wifiCfg.acId),
+    )
+
+    fun isBatteryOptimized(): Boolean {
+        val pm = appCtx.getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return false
+        return !pm.isIgnoringBatteryOptimizations(appCtx.packageName)
+    }
+
+    fun openBatteryOptimizationSettings(activityContext: Context) {
+        runCatching {
+            val intent = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
+                data = Uri.parse("package:${appCtx.packageName}")
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            activityContext.startActivity(intent)
+        }
+    }
+
+    // ---------------------------------------------------------------- 内部辅助
+    private fun hydrateFromCache(term: Term) {
+        val schEntry = cache.get("schedule", term.key)
+        val exEntry = cache.get("exam", term.key)
+        val grEntry = cache.get("grade", term.key)
+        val termsEntry = cache.get("terms", "all")
+
+        var parsedSch: ScheduleData? = null
+        if (schEntry != null) {
+            runCatching {
+                parsedSch = applyCalendarAndCustom(
+                    ZfApi.parseSchedule(schEntry.raw, xnm = term.xnm, xqm = term.xqm),
+                    term,
+                )
+            }
+        }
+
+        val parsedExams = if (exEntry != null) {
+            runCatching { ZfApi.parseExams(exEntry.raw).sortedWith(examComparator) }.getOrDefault(emptyList())
+        } else emptyList()
+
+        val parsedGrades = if (grEntry != null) {
+            runCatching {
+                ZfApi.parseGrades(grEntry.raw, termKey = term.key, termLabel = term.displayLabel)
+            }.getOrDefault(emptyList())
+        } else emptyList()
+
+        val parsedTerms = if (termsEntry != null) {
+            runCatching {
+                val arr = JSONArray(termsEntry.raw)
+                List(arr.length()) { i -> Term.fromJson(arr.getJSONObject(i)) }
+            }.getOrDefault(emptyList())
+        } else emptyList()
+
+        _state.update { s ->
+            val newGradesMap = if (parsedGrades.isNotEmpty()) s.gradesByTerm + (term.key to parsedGrades) else s.gradesByTerm
+            val newGradeAt = if (grEntry != null) s.gradeAtByTerm + (term.key to grEntry.atMillis) else s.gradeAtByTerm
+            s.copy(
+                schedule = parsedSch ?: s.schedule,
+                studentName = parsedSch?.student?.name ?: s.studentName,
+                exams = parsedExams,
+                grades = parsedGrades,
+                gradesByTerm = newGradesMap,
+                terms = parsedTerms.ifEmpty { s.terms },
+                scheduleAtMillis = schEntry?.atMillis,
+                examAtMillis = exEntry?.atMillis,
+                gradeAtByTerm = newGradeAt,
+            )
+        }
+        parsedSch?.let { pushWidgetSnapshot(it, term) }
+    }
+
+    private fun applyCalendarAndCustom(rawData: ScheduleData, term: Term): ScheduleData {
+        val isCurrent = term.key == TermCalendar.currentTerm().key
+        val override = _state.value.termStartOverride
+        val week = if (isCurrent) TermCalendar.weekOf(term, override = override) else null
+        val (start, totalWeeks) = TermCalendar.startOf(term, override = override)
+        return rawData.copy(
+            student = rawData.student.copy(
+                currentWeek = week,
+                totalWeeks = totalWeeks,
+                termName = term.displayLabel,
+                termStart = start.toString(),
+            ),
+            courses = rawData.courses.filterNot { it.isCustom } + customCourses,
+            term = term,
+        )
+    }
+
+    private fun applyGrades(term: Term, list: List<GradeItem>, atMillis: Long) {
+        _state.update { s ->
+            val map = s.gradesByTerm + (term.key to list)
+            val atMap = s.gradeAtByTerm + (term.key to atMillis)
+            s.copy(
+                gradesByTerm = map,
+                gradeAtByTerm = atMap,
+                grades = if (term.key == s.activeTerm?.key) list else s.grades,
+            )
+        }
+    }
+
+    private fun maybeNotifyNewGrades(term: Term, list: List<GradeItem>) {
+        if (term.key != _state.value.activeTerm?.key || list.isEmpty()) return
+        val seenKey = "gradeSeen::${term.key}"
+        val seen = prefs.getStringSet(seenKey, null)
+        val nowSet = list.map { "${it.name}|${it.score.orEmpty()}" }.toSet()
+        if (seen == null) {
+            prefs.edit().putStringSet(seenKey, nowSet).apply()
+            return
+        }
+        val fresh = nowSet - seen
+        if (fresh.isNotEmpty()) {
+            val first = fresh.first().split('|')
+            val name = first.firstOrNull().orEmpty()
+            val score = first.getOrNull(1).orEmpty()
+            val title = if (fresh.size == 1) "出分了：$name $score" else "新增 ${fresh.size} 门成绩"
+            val text = if (fresh.size == 1) {
+                "${term.displayLabel} · 点击查看详情"
+            } else {
+                fresh.take(3).joinToString("、") { it.substringBefore('|') }
+            }
+            ClassReminder.notifyGrade(appCtx, title, text)
+            prefs.edit().putStringSet(seenKey, nowSet).apply()
+        }
+    }
+
+    private fun pushWidgetSnapshot(data: ScheduleData, term: Term) {
+        if (term.key != TermCalendar.currentTerm().key) return
+        val (start, _) = TermCalendar.startOf(term, override = _state.value.termStartOverride)
+        WidgetData.saveSnapshot(
+            ctx = appCtx,
+            student = data.student.name.orEmpty(),
+            term = data.student.termName ?: term.displayLabel,
+            termStartYmd = start.toString(),
+            periods = _state.value.periods,
+            courses = data.courses,
+        )
+        WidgetRenderer.updateAll(appCtx)
+        ClassReminder.reschedule(appCtx)
+    }
+
+    private fun handleZfError(e: ZfException) {
+        _state.update { s ->
+            if (e.code == "session") {
+                secure.remove("zf_cookies")
+                s.copy(loggedIn = false, error = e.message)
+            } else {
+                s.copy(error = e.message)
+            }
+        }
+    }
+
+    private fun restoreCookies(): Boolean {
+        val raw = secure.getString("zf_cookies") ?: return false
+        return runCatching {
+            val obj = JSONObject(raw)
+            val map = buildMap {
+                for (k in obj.keys()) put(k, obj.getString(k))
+            }
+            if (map.isEmpty()) return false
+            http.restoreCookies(map)
+            true
+        }.getOrDefault(false)
+    }
+
+    private fun persistCookies() {
+        val obj = JSONObject()
+        for ((k, v) in http.cookies) obj.put(k, v)
+        secure.putString("zf_cookies", obj.toString())
+    }
+
+    private fun loadSavedTerm(): Term? {
+        val raw = prefs.getString("activeTerm", null) ?: return null
+        val p = raw.split('-')
+        if (p.size != 2) return null
+        return Term(xnm = p[0], xqm = p[1])
+    }
+
+    private fun loadCustomCourses(): List<Course> {
+        val raw = prefs.getString("customCourses", null) ?: return emptyList()
+        return runCatching {
+            val arr = JSONArray(raw)
+            buildList {
+                for (i in 0 until arr.length()) {
+                    Course.fromCustomJson(arr.getJSONObject(i))?.let { add(it) }
+                }
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    private fun saveCustomCourses(list: List<Course>) {
+        val arr = JSONArray().apply { list.forEach { put(it.toCustomJson()) } }
+        prefs.edit().putString("customCourses", arr.toString()).apply()
+    }
+
+    companion object {
+        private const val PREFS_NAME = "haut_box_prefs_v2"
+        private const val SECURE_PREFS = "haut_box_secure_v2"
+
+        private val examComparator = Comparator<ExamItem> { a, b ->
+            when {
+                a.startAtMillis == null && b.startAtMillis == null -> 0
+                a.startAtMillis == null -> 1
+                b.startAtMillis == null -> -1
+                else -> a.startAtMillis.compareTo(b.startAtMillis)
+            }
+        }
+
+        fun ttlOf(slot: String, isActiveTerm: Boolean = true): Long = when (slot) {
+            "schedule", "exam" -> TimeUnit.HOURS.toMillis(12)
+            "terms" -> TimeUnit.DAYS.toMillis(7)
+            "grade" -> {
+                if (!isActiveTerm) {
+                    TimeUnit.DAYS.toMillis(7)
+                } else {
+                    val m = LocalDate.now().monthValue
+                    if (m == 1 || m == 6 || m == 7) TimeUnit.MINUTES.toMillis(30)
+                    else TimeUnit.HOURS.toMillis(3)
+                }
+            }
+            else -> TimeUnit.HOURS.toMillis(6)
+        }
+
+        fun ageText(atMillis: Long?): String {
+            if (atMillis == null) return "尚未同步"
+            val at = LocalDateTime.ofInstant(Instant.ofEpochMilli(atMillis), ZoneId.systemDefault())
+            val today = LocalDate.now()
+            val d = at.toLocalDate()
+            val hm = "%02d:%02d".format(at.hour, at.minute)
+            return when {
+                d == today -> "数据截至 今天 $hm"
+                d == today.minusDays(1) -> "数据截至 昨天 $hm"
+                else -> "数据截至 ${at.monthValue}-${at.dayOfMonth} $hm"
+            }
+        }
+    }
+}

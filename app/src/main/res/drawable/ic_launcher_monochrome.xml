@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- Monochrome Material You Prism Silhouette (even-odd cutouts for spine & H) -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:fillType="evenOdd"
+        android:pathData="M54,28 L76.52,41 L76.52,67 L54,80 L31.48,67 L31.48,41 Z
+                          M32.8,41.8 L54,53.6 L75.2,41.8 L75.2,40.4 L54,52.1 L32.8,40.4 Z
+                          M53.3,53.2 L54.7,53.2 L54.7,78.5 L53.3,78.5 Z
+                          M39.3,52.2 L42.5,52.2 L42.5,60.0 L54,66.6 L65.5,60.0 L65.5,52.2 L68.7,52.2 L68.7,68.5 L65.5,68.5 L65.5,62.4 L54,69.0 L42.5,62.4 L42.5,68.5 L39.3,68.5 Z" />
+</vector>

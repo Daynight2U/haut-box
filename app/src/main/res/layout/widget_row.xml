@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:orientation="horizontal"
+    android:gravity="center_vertical"
+    android:paddingTop="3.5dp"
+    android:paddingBottom="3.5dp">
+
+    <TextView
+        android:id="@+id/rowTime"
+        android:layout_width="48dp"
+        android:layout_height="wrap_content"
+        android:singleLine="true"
+        android:textSize="10.5sp"
+        android:textColor="#94A3B8"
+        android:text="14:30" />
+
+    <TextView
+        android:id="@+id/rowName"
+        android:layout_width="0dp"
+        android:layout_height="wrap_content"
+        android:layout_weight="1"
+        android:singleLine="true"
+        android:ellipsize="end"
+        android:textSize="12sp"
+        android:textStyle="bold"
+        android:textColor="#F4F7FF"
+        android:text="数据结构与算法" />
+
+    <TextView
+        android:id="@+id/rowRoom"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_marginStart="6dp"
+        android:maxWidth="76dp"
+        android:singleLine="true"
+        android:ellipsize="end"
+        android:textSize="10.5sp"
+        android:textColor="#94A3B8"
+        android:text="莲4-214" />
+</LinearLayout>
