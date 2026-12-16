@@ -70,6 +70,7 @@ fun GradeScreen(
     onLoadTerm: (Term, Boolean) -> Unit,
     onLoadAll: () -> Unit,
     initialAllTerms: Boolean = false,
+    embeddedHeader: Boolean = false,
 ) {
     val t = LocalHautTokens.current
     val options = remember(state.terms, state.activeTerm, state.schedule) { state.gradeTermOptions() }
@@ -105,7 +106,7 @@ fun GradeScreen(
         }
     }
 
-    val syncTime = effectiveTerm?.let { state.gradeAtByTerm[it.key] }
+    val syncTime = effectiveTerm?.let { state.gradeAtByTerm[it.key] } ?: state.gradeAtByTerm.values.maxOrNull()
     val subLine = if (rawItems.isEmpty()) {
         "暂无成绩"
     } else {
@@ -118,23 +119,30 @@ fun GradeScreen(
         else -> effectiveTerm.shortLabel
     }
 
-    PageTopPadding {
+    val headerAndBody: @Composable () -> Unit = {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(start = 20.dp, end = 16.dp, top = 6.dp, bottom = 10.dp),
+                .padding(
+                    start = 20.dp,
+                    end = 16.dp,
+                    top = if (embeddedHeader) 2.dp else 6.dp,
+                    bottom = 10.dp,
+                ),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Column(modifier = Modifier.weight(1f)) {
                 Text(text = subLine, fontSize = 12.sp, color = t.textTertiary)
-                Spacer(modifier = Modifier.height(3.dp))
-                Text(
-                    text = "成绩",
-                    fontSize = 29.sp,
-                    fontWeight = FontWeight.Bold,
-                    letterSpacing = (-0.8).sp,
-                    color = t.textPrimary,
-                )
+                if (!embeddedHeader) {
+                    Spacer(modifier = Modifier.height(3.dp))
+                    Text(
+                        text = "成绩",
+                        fontSize = 29.sp,
+                        fontWeight = FontWeight.Bold,
+                        letterSpacing = (-0.8).sp,
+                        color = t.textPrimary,
+                    )
+                }
             }
             GlassPillButton(
                 label = pillLabel,
@@ -233,6 +241,12 @@ fun GradeScreen(
                 item { Spacer(modifier = Modifier.navigationBarsPadding()) }
             }
         }
+    }
+
+    if (embeddedHeader) {
+        Column(modifier = Modifier.fillMaxSize()) { headerAndBody() }
+    } else {
+        PageTopPadding { headerAndBody() }
     }
 
     if (showTermPicker) {

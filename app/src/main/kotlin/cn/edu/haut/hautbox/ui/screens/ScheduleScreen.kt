@@ -26,6 +26,8 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -47,11 +49,15 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -59,9 +65,9 @@ import androidx.compose.ui.unit.sp
 import cn.edu.haut.hautbox.core.calendar.PeriodTimes
 import cn.edu.haut.hautbox.data.model.Course
 import cn.edu.haut.hautbox.data.model.PracticalCourse
-import cn.edu.haut.hautbox.data.model.ScheduleData
 import cn.edu.haut.hautbox.data.model.Term
 import cn.edu.haut.hautbox.data.store.AppUiState
+import cn.edu.haut.hautbox.data.store.CourseOverride
 import cn.edu.haut.hautbox.data.store.HautRepository
 import cn.edu.haut.hautbox.ui.components.EmptyStateCard
 import cn.edu.haut.hautbox.ui.components.GlassCard
@@ -71,12 +77,13 @@ import cn.edu.haut.hautbox.ui.components.GlassPillButton
 import cn.edu.haut.hautbox.ui.components.PageTopPadding
 import cn.edu.haut.hautbox.ui.components.PickerOption
 import cn.edu.haut.hautbox.ui.components.PrimaryGradientButton
+import cn.edu.haut.hautbox.ui.components.SectionEyebrow
+import cn.edu.haut.hautbox.ui.components.SegmentedTabBar
 import cn.edu.haut.hautbox.ui.icons.HautIcons
 import cn.edu.haut.hautbox.ui.theme.HautTokens
 import cn.edu.haut.hautbox.ui.theme.LocalHautTokens
 import java.time.LocalDate
 import java.time.LocalTime
-import java.time.temporal.ChronoUnit
 
 private data class PlacedCourse(
     val course: Course,
@@ -84,27 +91,29 @@ private data class PlacedCourse(
     val lanes: Int,
 )
 
-private sealed interface NextGlance {
-    data class Ongoing(val course: Course, val remainMinutes: Long, val timeRange: String) : NextGlance
-    data class UpcomingToday(val course: Course, val inMinutes: Long, val timeRange: String) : NextGlance
-    data class AllDone(val tomorrowFirst: Course?, val tomorrowRange: String?) : NextGlance
-}
-
 @Composable
 fun ScheduleScreen(
     state: AppUiState,
     onRefresh: () -> Unit,
     onSwitchTerm: (Term) -> Unit,
     onAddCustomCourse: (name: String, room: String, teacher: String, day: Int, start: Int, end: Int, weeks: Set<Int>, rawWeeks: String) -> Unit,
+    onSaveOverride: (CourseOverride) -> Unit,
+    onResetOverride: (String) -> Unit,
+    onToggleSkip: (LocalDate, Course) -> Unit,
+    onSchedulePractical: (PracticalCourse, Int, Int, Int, String, Set<Int>, String) -> Unit,
     onDeleteCustomCourse: (String) -> Unit,
+    onShareText: (week: Int) -> Unit,
+    onExportIcs: () -> Unit,
     nowDate: LocalDate = LocalDate.now(),
     nowTime: LocalTime = LocalTime.now(),
 ) {
     val t = LocalHautTokens.current
+    val haptic = LocalHapticFeedback.current
     val data = state.schedule
     val totalWeeks = (data?.student?.totalWeeks ?: 20).coerceAtLeast(1)
     val currentWeek = (data?.student?.currentWeek ?: 1).coerceIn(1, totalWeeks)
 
+    var viewMode by remember { mutableIntStateOf(0) } // 0=周网格 / 1=周清单 / 2=课程与实践
     var selectedWeek by remember(state.activeTerm?.key, data?.student?.currentWeek) {
         mutableStateOf<Int?>(null)
     }
@@ -113,9 +122,11 @@ fun ScheduleScreen(
 
     var showWeekPicker by remember { mutableStateOf(false) }
     var showTermPicker by remember { mutableStateOf(false) }
-    var showPracticalSheet by remember { mutableStateOf(false) }
     var showAddSheet by remember { mutableStateOf(false) }
+    var showShareSheet by remember { mutableStateOf(false) }
     var detailCourse by remember { mutableStateOf<Course?>(null) }
+    var editingCourse by remember { mutableStateOf<Course?>(null) }
+    var schedulingPractical by remember { mutableStateOf<PracticalCourse?>(null) }
 
     val weekShown = (selectedWeek ?: currentWeek).coerceIn(1, totalWeeks)
     val allCourses = data?.courses.orEmpty()
@@ -126,16 +137,12 @@ fun ScheduleScreen(
         allCourses.filter { it.activeIn(weekShown) && it.day <= dayCount }
     }
     val colorMap = remember(allCourses) {
-        val names = allCourses.map { it.name }.distinct()
-        names.mapIndexed { idx, nm ->
-            nm to HautTokens.CoursePalette[idx % HautTokens.CoursePalette.size]
-        }.toMap()
+        allCourses.map { it.name }.distinct()
+            .mapIndexed { idx, nm -> nm to HautTokens.CoursePalette[idx % HautTokens.CoursePalette.size] }
+            .toMap()
     }
     val termStart = remember(data?.student?.termStart) {
         data?.student?.termStart?.let { runCatching { LocalDate.parse(it.replace('/', '-')) }.getOrNull() }
-    }
-    val nextGlance = remember(allCourses, currentWeek, state.periods, nowDate, nowTime) {
-        computeNextGlance(allCourses, currentWeek, state.periods, nowDate, nowTime)
     }
 
     PageTopPadding {
@@ -143,7 +150,7 @@ fun ScheduleScreen(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(start = 18.dp, end = 14.dp, top = 6.dp, bottom = 8.dp),
+                .padding(start = 18.dp, end = 14.dp, top = 6.dp, bottom = 6.dp),
         ) {
             Row(
                 modifier = Modifier
@@ -160,25 +167,7 @@ fun ScheduleScreen(
                 )
                 if (state.terms.isNotEmpty()) {
                     Spacer(modifier = Modifier.width(3.dp))
-                    Icon(
-                        imageVector = HautIcons.ChevronDown,
-                        contentDescription = null,
-                        tint = t.textTertiary,
-                        modifier = Modifier.size(13.dp),
-                    )
-                }
-                if (state.demoMode) {
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text(
-                        text = "演示模式",
-                        fontSize = 10.5.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = t.primary,
-                        modifier = Modifier
-                            .clip(CircleShape)
-                            .background(t.primary.copy(alpha = if (t.isDark) 0.18f else 0.12f))
-                            .padding(horizontal = 7.dp, vertical = 1.dp),
-                    )
+                    Icon(HautIcons.ChevronDown, null, tint = t.textTertiary, modifier = Modifier.size(13.dp))
                 }
             }
 
@@ -190,13 +179,13 @@ fun ScheduleScreen(
             ) {
                 Text(
                     text = "课表",
-                    fontSize = 29.sp,
+                    fontSize = 28.sp,
                     fontWeight = FontWeight.Bold,
                     letterSpacing = (-0.8).sp,
                     color = t.textPrimary,
                 )
                 Spacer(modifier = Modifier.weight(1f))
-                if (weekShown != currentWeek) {
+                if (weekShown != currentWeek && viewMode != 2) {
                     GlassPillButton(
                         label = "回本周",
                         onClick = {
@@ -206,35 +195,48 @@ fun ScheduleScreen(
                         showArrow = false,
                         accent = true,
                     )
-                    Spacer(modifier = Modifier.width(6.dp))
+                    Spacer(modifier = Modifier.width(5.dp))
                 }
-                GlassPillButton(
-                    label = "第 $weekShown 周",
-                    onClick = { showWeekPicker = true },
-                )
-                Spacer(modifier = Modifier.width(6.dp))
+                if (viewMode != 2) {
+                    GlassPillButton(label = "第 $weekShown 周", onClick = { showWeekPicker = true })
+                    Spacer(modifier = Modifier.width(5.dp))
+                }
                 GlassIconButton(
                     icon = HautIcons.WeekendGrid,
                     contentDescription = if (showWeekend) "仅看工作日" else "显示周末",
                     onClick = { showWeekendOverride = !showWeekend },
-                    size = 34.dp,
+                    size = 33.dp,
                     tint = if (showWeekend) t.primary else t.textSecondary,
                 )
-                Spacer(modifier = Modifier.width(6.dp))
+                Spacer(modifier = Modifier.width(5.dp))
                 GlassIconButton(
                     icon = HautIcons.Plus,
                     contentDescription = "添加课程",
                     onClick = { showAddSheet = true },
-                    size = 34.dp,
+                    size = 33.dp,
                 )
-                Spacer(modifier = Modifier.width(6.dp))
+                Spacer(modifier = Modifier.width(5.dp))
+                GlassIconButton(
+                    icon = HautIcons.Share,
+                    contentDescription = "分享或导出日历",
+                    onClick = { showShareSheet = true },
+                    size = 33.dp,
+                )
+                Spacer(modifier = Modifier.width(5.dp))
                 GlassIconButton(
                     icon = HautIcons.Refresh,
                     contentDescription = "刷新",
                     onClick = onRefresh,
-                    size = 34.dp,
+                    size = 33.dp,
                 )
             }
+
+            Spacer(modifier = Modifier.height(8.dp))
+            SegmentedTabBar(
+                tabs = listOf("周网格", "周清单", "课程与实践"),
+                selectedIndex = viewMode,
+                onSelect = { viewMode = it },
+            )
         }
 
         if (data == null) {
@@ -246,79 +248,100 @@ fun ScheduleScreen(
                 EmptyStateCard(
                     icon = HautIcons.Calendar,
                     title = "还没有课表数据",
-                    subtitle = "点击右上角刷新重新拉取，或前往「更多」检查教务登录状态。",
+                    subtitle = "点击右上角刷新重新拉取，或前往「校园」检查教务登录状态。",
                     actionLabel = "立即刷新",
                     onAction = onRefresh,
                 )
             }
         } else {
-            // 下一节课速览条
-            NextClassBanner(
-                glance = nextGlance,
-                practicalCount = data.practicalCourses.size,
-                onTapPractical = { showPracticalSheet = true },
-                onTapCourse = { detailCourse = it },
-                modifier = Modifier.padding(horizontal = 14.dp, vertical = 2.dp),
-            )
-            Spacer(modifier = Modifier.height(6.dp))
-
-            // 课表主网格（支持左右滑动切周）
-            Box(
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxWidth()
-                    .pointerInput(weekShown, totalWeeks) {
-                        var dragSum = 0f
-                        detectHorizontalDragGestures(
-                            onDragStart = { dragSum = 0f },
-                            onHorizontalDrag = { _, amount -> dragSum += amount },
-                            onDragEnd = {
-                                if (dragSum < -70f && weekShown < totalWeeks) {
-                                    weekDir = 1
-                                    selectedWeek = weekShown + 1
-                                } else if (dragSum > 70f && weekShown > 1) {
-                                    weekDir = -1
-                                    selectedWeek = weekShown - 1
-                                }
+            when (viewMode) {
+                0 -> {
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth()
+                            .pointerInput(weekShown, totalWeeks) {
+                                var dragSum = 0f
+                                detectHorizontalDragGestures(
+                                    onDragStart = { dragSum = 0f },
+                                    onHorizontalDrag = { _, amount -> dragSum += amount },
+                                    onDragEnd = {
+                                        if (dragSum < -70f && weekShown < totalWeeks) {
+                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            weekDir = 1
+                                            selectedWeek = weekShown + 1
+                                        } else if (dragSum > 70f && weekShown > 1) {
+                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            weekDir = -1
+                                            selectedWeek = weekShown - 1
+                                        }
+                                    },
+                                )
                             },
+                    ) {
+                        AnimatedContent(
+                            targetState = weekShown to dayCount,
+                            transitionSpec = {
+                                val offsetSign = if (weekDir >= 0) 1 else -1
+                                (slideInHorizontally { it / 6 * offsetSign } + fadeIn()) togetherWith
+                                    (slideOutHorizontally { -it / 6 * offsetSign } + fadeOut())
+                            },
+                            label = "weekSwitch",
+                        ) { (wk, dCount) ->
+                            TimetableGrid(
+                                week = wk,
+                                dayCount = dCount,
+                                courses = shownCourses,
+                                colorMap = colorMap,
+                                periods = state.periods,
+                                termStart = termStart,
+                                today = nowDate,
+                                nowTime = nowTime,
+                                isSkipped = { d, cid -> state.isSkippedOn(d, cid) },
+                                onCourseTap = { detailCourse = it },
+                            )
+                        }
+                    }
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .navigationBarsPadding()
+                            .padding(top = 3.dp, bottom = 78.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        val age = HautRepository.ageText(state.scheduleAtMillis)
+                        Text(
+                            text = if (state.offline) "$age · 离线缓存" else age,
+                            fontSize = 10.sp,
+                            color = t.textTertiary,
                         )
-                    },
-            ) {
-                AnimatedContent(
-                    targetState = weekShown to dayCount,
-                    transitionSpec = {
-                        val offsetSign = if (weekDir >= 0) 1 else -1
-                        (slideInHorizontally { it / 6 * offsetSign } + fadeIn()) togetherWith
-                            (slideOutHorizontally { -it / 6 * offsetSign } + fadeOut())
-                    },
-                    label = "weekSwitch",
-                ) { (wk, dCount) ->
-                    TimetableGrid(
-                        week = wk,
-                        dayCount = dCount,
+                    }
+                }
+
+                1 -> {
+                    WeekAgendaList(
+                        week = weekShown,
+                        dayCount = dayCount,
                         courses = shownCourses,
                         colorMap = colorMap,
+                        periods = state.periods,
                         termStart = termStart,
                         today = nowDate,
+                        isSkipped = { d, cid -> state.isSkippedOn(d, cid) },
                         onCourseTap = { detailCourse = it },
                     )
                 }
-            }
 
-            // 底部同步时间（留出悬浮导航栏高度）
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .navigationBarsPadding()
-                    .padding(top = 3.dp, bottom = 78.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                val age = HautRepository.ageText(state.scheduleAtMillis)
-                Text(
-                    text = if (state.offline) "$age · 当前离线，显示本地缓存" else age,
-                    fontSize = 10.sp,
-                    color = t.textTertiary,
-                )
+                else -> {
+                    MasterCoursesAndPracticalView(
+                        courses = allCourses,
+                        practicals = data.practicalCourses,
+                        colorMap = colorMap,
+                        overriddenIds = state.overriddenCourseIds,
+                        onCourseTap = { detailCourse = it },
+                        onSchedulePractical = { schedulingPractical = it },
+                    )
+                }
             }
         }
     }
@@ -377,10 +400,31 @@ fun ScheduleScreen(
     }
 
     detailCourse?.let { course ->
+        val dateForCourse = termStart?.plusDays(((weekShown - 1) * 7 + (course.day - 1)).toLong())
+        val isSkippedToday = dateForCourse != null && state.isSkippedOn(dateForCourse, course.id)
         CourseDetailSheet(
             course = course,
             accentColor = colorMap[course.name] ?: HautTokens.courseColor(course.name),
             periods = state.periods,
+            dateLabel = dateForCourse?.let { "${it.monthValue}月${it.dayOfMonth}日" },
+            isSkipped = isSkippedToday,
+            isOverridden = state.overriddenCourseIds.contains(course.id),
+            onToggleSkip = dateForCourse?.let { d ->
+                {
+                    onToggleSkip(d, course)
+                    detailCourse = null
+                }
+            },
+            onEdit = {
+                detailCourse = null
+                editingCourse = course
+            },
+            onResetOverride = if (state.overriddenCourseIds.contains(course.id)) {
+                {
+                    onResetOverride(course.id)
+                    detailCourse = null
+                }
+            } else null,
             onDelete = if (course.isCustom) {
                 {
                     onDeleteCustomCourse(course.id)
@@ -391,16 +435,48 @@ fun ScheduleScreen(
         )
     }
 
-    if (showPracticalSheet && data != null) {
-        PracticalCoursesSheet(
-            items = data.practicalCourses,
-            onDismiss = { showPracticalSheet = false },
+    editingCourse?.let { course ->
+        EditOrAddCourseSheet(
+            title = "编辑课程（仅改本地）",
+            initialName = course.name,
+            initialRoom = course.room.orEmpty(),
+            initialTeacher = course.teacher.orEmpty(),
+            initialDay = course.day,
+            initialStart = course.startPeriod,
+            initialEnd = course.endPeriod,
+            initialWeeks = course.rawWeeks ?: "1-16周",
+            buttonLabel = "保存修改",
+            onConfirm = { n, r, tc, d, s, e, wSet, rw ->
+                onSaveOverride(
+                    CourseOverride(
+                        courseId = course.id,
+                        name = n,
+                        room = r.ifBlank { null },
+                        teacher = tc.ifBlank { null },
+                        day = d,
+                        startPeriod = s,
+                        endPeriod = e,
+                        weeks = wSet,
+                        rawWeeks = rw.ifBlank { null },
+                    ),
+                )
+                editingCourse = null
+            },
+            onDismiss = { editingCourse = null },
         )
     }
 
     if (showAddSheet) {
-        AddCustomCourseSheet(
-            defaultWeek = weekShown,
+        EditOrAddCourseSheet(
+            title = "添加自定义课程",
+            initialName = "",
+            initialRoom = "",
+            initialTeacher = "",
+            initialDay = 1,
+            initialStart = 1,
+            initialEnd = 2,
+            initialWeeks = "1-16周",
+            buttonLabel = "保存到课表",
             onConfirm = { n, r, tc, d, s, e, wSet, rw ->
                 onAddCustomCourse(n, r, tc, d, s, e, wSet, rw)
                 showAddSheet = false
@@ -408,130 +484,41 @@ fun ScheduleScreen(
             onDismiss = { showAddSheet = false },
         )
     }
-}
 
-@Composable
-private fun NextClassBanner(
-    glance: NextGlance,
-    practicalCount: Int,
-    onTapPractical: () -> Unit,
-    onTapCourse: (Course) -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val t = LocalHautTokens.current
-    val (dotColor, statusText, titleText, metaText, clickableCourse) = when (glance) {
-        is NextGlance.Ongoing -> GlancePayload(
-            dotColor = t.success,
-            status = "正在上课 · 距下课 ${glance.remainMinutes} 分钟",
-            title = glance.course.name,
-            meta = listOfNotNull(glance.timeRange, glance.course.shortRoom).joinToString(" · "),
-            course = glance.course,
+    schedulingPractical?.let { p ->
+        EditOrAddCourseSheet(
+            title = "排入实践课到周课表",
+            initialName = p.name,
+            initialRoom = "",
+            initialTeacher = p.teacher.orEmpty(),
+            initialDay = 5,
+            initialStart = 5,
+            initialEnd = 6,
+            initialWeeks = p.rawWeeks ?: "17-18周",
+            buttonLabel = "加入周课表",
+            onConfirm = { _, r, _, d, s, e, wSet, rw ->
+                onSchedulePractical(p, d, s, e, r, wSet, rw)
+                schedulingPractical = null
+            },
+            onDismiss = { schedulingPractical = null },
         )
-        is NextGlance.UpcomingToday -> {
-            val lead = if (glance.inMinutes >= 60) {
-                "下一节 · ${glance.inMinutes / 60} 小时 ${glance.inMinutes % 60} 分后"
-            } else {
-                "下一节 · ${glance.inMinutes} 分钟后"
-            }
-            GlancePayload(
-                dotColor = t.primary,
-                status = lead,
-                title = glance.course.name,
-                meta = listOfNotNull(glance.timeRange, glance.course.shortRoom).joinToString(" · "),
-                course = glance.course,
-            )
-        }
-        is NextGlance.AllDone -> {
-            val nextTxt = if (glance.tomorrowFirst != null) {
-                "明日首节：${glance.tomorrowFirst.name} ${glance.tomorrowRange.orEmpty()}"
-            } else {
-                "今日课程已全部结束，享受自由时光"
-            }
-            GlancePayload(
-                dotColor = t.textTertiary,
-                status = "今日行程",
-                title = if (glance.tomorrowFirst != null) "今日已无更多课程" else "今天没课",
-                meta = nextTxt,
-                course = glance.tomorrowFirst,
-            )
-        }
     }
 
-    GlassCard(
-        modifier = modifier.fillMaxWidth(),
-        radius = 18.dp,
-        padding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
-        accentTint = if (glance is NextGlance.Ongoing) t.success else if (glance is NextGlance.UpcomingToday) t.primary else null,
-        onClick = clickableCourse?.let { c -> { onTapCourse(c) } },
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Box(
-                        modifier = Modifier
-                            .size(7.dp)
-                            .clip(CircleShape)
-                            .background(dotColor),
-                    )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(
-                        text = statusText,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = dotColor,
-                    )
-                }
-                Spacer(modifier = Modifier.height(3.dp))
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        text = titleText,
-                        fontSize = 14.5.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = t.textPrimary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f, fill = false),
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text(
-                        text = metaText,
-                        fontSize = 11.5.sp,
-                        color = t.textSecondary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-            }
-            if (practicalCount > 0) {
-                Spacer(modifier = Modifier.width(8.dp))
-                Surface(
-                    onClick = onTapPractical,
-                    shape = CircleShape,
-                    color = t.well,
-                ) {
-                    Text(
-                        text = "实践 $practicalCount",
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = t.primary,
-                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
-                    )
-                }
-            }
-        }
+    if (showShareSheet) {
+        ShareScheduleSheet(
+            week = weekShown,
+            onShareText = {
+                showShareSheet = false
+                onShareText(weekShown)
+            },
+            onExportIcs = {
+                showShareSheet = false
+                onExportIcs()
+            },
+            onDismiss = { showShareSheet = false },
+        )
     }
 }
-
-private data class GlancePayload(
-    val dotColor: Color,
-    val status: String,
-    val title: String,
-    val meta: String,
-    val course: Course?,
-)
 
 @Composable
 private fun TimetableGrid(
@@ -539,8 +526,11 @@ private fun TimetableGrid(
     dayCount: Int,
     courses: List<Course>,
     colorMap: Map<String, Color>,
+    periods: List<Pair<String, String>>,
     termStart: LocalDate?,
     today: LocalDate,
+    nowTime: LocalTime,
+    isSkipped: (LocalDate, String) -> Boolean,
     onCourseTap: (Course) -> Unit,
 ) {
     val t = LocalHautTokens.current
@@ -570,7 +560,6 @@ private fun TimetableGrid(
         val gridH = rowH * totalPeriods + bandH * 2
 
         Column(modifier = Modifier.fillMaxSize()) {
-            // 星期与日期表头
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -613,7 +602,6 @@ private fun TimetableGrid(
                 }
             }
 
-            // 课程表体
             val scrollModifier = if (gridH <= availH + 1.dp) Modifier else Modifier.verticalScroll(rememberScrollState())
             Box(
                 modifier = Modifier
@@ -626,25 +614,23 @@ private fun TimetableGrid(
                         .fillMaxWidth()
                         .height(gridH),
                 ) {
-                    // 今日整列柔光高亮
+                    var todayCol = -1
                     if (termStart != null) {
                         for (d in 1..dayCount) {
                             val date = termStart.plusDays(((week - 1) * 7 + (d - 1)).toLong())
                             if (date == today) {
+                                todayCol = d
                                 Box(
                                     modifier = Modifier
                                         .offset(x = timeColW + dayW * (d - 1))
                                         .width(dayW)
                                         .fillMaxHeight()
-                                        .background(
-                                            t.primary.copy(alpha = if (t.isDark) 0.045f else 0.04f),
-                                        ),
+                                        .background(t.primary.copy(alpha = if (t.isDark) 0.045f else 0.04f)),
                                 )
                             }
                         }
                     }
 
-                    // 水平节次网格线
                     for (p in 1..totalPeriods) {
                         Box(
                             modifier = Modifier
@@ -656,7 +642,6 @@ private fun TimetableGrid(
                         )
                     }
 
-                    // 上午 / 下午分隔带
                     for (band in listOf(bandAfter1, bandAfter2)) {
                         Box(
                             modifier = Modifier
@@ -679,7 +664,6 @@ private fun TimetableGrid(
                         }
                     }
 
-                    // 左侧节次序号
                     for (p in 1..totalPeriods) {
                         Box(
                             modifier = Modifier
@@ -697,9 +681,10 @@ private fun TimetableGrid(
                         }
                     }
 
-                    // 课程块
                     for (item in placed) {
                         val c = item.course
+                        val date = termStart?.plusDays(((week - 1) * 7 + (c.day - 1)).toLong())
+                        val skipped = date != null && isSkipped(date, c.id)
                         val topY = periodTop(c.startPeriod, rowH) + 1.5.dp
                         val bottomY = periodTop(c.endPeriod, rowH) + rowH - 1.5.dp
                         val cardW = (dayW / item.lanes) - 2.5.dp
@@ -708,6 +693,7 @@ private fun TimetableGrid(
                         CourseBlock(
                             course = c,
                             accent = colorMap[c.name] ?: HautTokens.courseColor(c.name),
+                            skipped = skipped,
                             onClick = { onCourseTap(c) },
                             modifier = Modifier
                                 .offset(x = cardX, y = topY)
@@ -715,16 +701,61 @@ private fun TimetableGrid(
                                 .height((bottomY - topY).coerceAtLeast(22.dp)),
                         )
                     }
+
+                    // 当前时间线指示（仅今日列显示）
+                    if (todayCol in 1..dayCount) {
+                        val currentPos = computeCurrentTimeY(periods, nowTime, rowH, ::periodTop)
+                        if (currentPos != null) {
+                            Row(
+                                modifier = Modifier
+                                    .offset(x = timeColW + dayW * (todayCol - 1) - 3.dp, y = currentPos - 3.dp)
+                                    .width(dayW + 3.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(6.dp)
+                                        .clip(CircleShape)
+                                        .background(t.danger),
+                                )
+                                Box(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(1.4.dp)
+                                        .background(t.danger.copy(alpha = 0.85f)),
+                                )
+                            }
+                        }
+                    }
                 }
             }
         }
     }
 }
 
+private fun computeCurrentTimeY(
+    periods: List<Pair<String, String>>,
+    nowTime: LocalTime,
+    rowH: Dp,
+    periodTop: (Int, Dp) -> Dp,
+): Dp? {
+    for (idx in periods.indices) {
+        val st = runCatching { LocalTime.parse(periods[idx].first) }.getOrNull() ?: continue
+        val et = runCatching { LocalTime.parse(periods[idx].second) }.getOrNull() ?: continue
+        if (!nowTime.isBefore(st) && !nowTime.isAfter(et)) {
+            val frac = (java.time.Duration.between(st, nowTime).toMinutes().toFloat() /
+                java.time.Duration.between(st, et).toMinutes().coerceAtLeast(1).toFloat()).coerceIn(0f, 1f)
+            return periodTop(idx + 1, rowH) + rowH * frac
+        }
+    }
+    return null
+}
+
 @Composable
 private fun CourseBlock(
     course: Course,
     accent: Color,
+    skipped: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -735,6 +766,7 @@ private fun CourseBlock(
 
     Row(
         modifier = modifier
+            .alpha(if (skipped) 0.45f else 1f)
             .clip(shape)
             .background(accent.copy(alpha = if (t.isDark) 0.22f else 0.14f))
             .border(0.7.dp, accent.copy(alpha = if (t.isDark) 0.42f else 0.34f), shape)
@@ -760,6 +792,7 @@ private fun CourseBlock(
                 fontSize = if (tight) 9.sp else 9.8.sp,
                 lineHeight = if (tight) 10.5.sp else 11.5.sp,
                 fontWeight = FontWeight.SemiBold,
+                textDecoration = if (skipped) TextDecoration.LineThrough else TextDecoration.None,
                 color = t.textPrimary,
                 maxLines = if (tight) 2 else 3,
                 overflow = TextOverflow.Ellipsis,
@@ -767,15 +800,214 @@ private fun CourseBlock(
             if (!room.isNullOrBlank() && !tight) {
                 Spacer(modifier = Modifier.height(2.dp))
                 Text(
-                    text = room,
+                    text = if (skipped) "已停课" else room,
                     fontSize = 8.sp,
                     lineHeight = 9.5.sp,
-                    color = t.textSecondary,
+                    color = if (skipped) t.danger else t.textSecondary,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
             }
         }
+    }
+}
+
+@Composable
+private fun WeekAgendaList(
+    week: Int,
+    dayCount: Int,
+    courses: List<Course>,
+    colorMap: Map<String, Color>,
+    periods: List<Pair<String, String>>,
+    termStart: LocalDate?,
+    today: LocalDate,
+    isSkipped: (LocalDate, String) -> Boolean,
+    onCourseTap: (Course) -> Unit,
+) {
+    val t = LocalHautTokens.current
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 4.dp, bottom = 112.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        for (d in 1..dayCount) {
+            val dayList = courses.filter { it.day == d }.sortedBy { it.startPeriod }
+            if (dayList.isEmpty()) continue
+            val date = termStart?.plusDays(((week - 1) * 7 + (d - 1)).toLong())
+            val isToday = date == today
+            item {
+                val dateTxt = date?.let { " · ${it.monthValue}/${it.dayOfMonth}" }.orEmpty()
+                SectionEyebrow(
+                    text = "${PeriodTimes.weekFull[d - 1]}$dateTxt" + if (isToday) " · 今天" else "",
+                )
+            }
+            items(dayList) { c ->
+                val accent = colorMap[c.name] ?: HautTokens.courseColor(c.name)
+                val skipped = date != null && isSkipped(date, c.id)
+                val sTime = periods.getOrNull(c.startPeriod - 1)?.first ?: "--:--"
+                val eTime = periods.getOrNull(c.endPeriod - 1)?.second ?: "--:--"
+                GlassCard(
+                    radius = 18.dp,
+                    padding = PaddingValues(14.dp),
+                    onClick = { onCourseTap(c) },
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Box(
+                            modifier = Modifier
+                                .width(3.5.dp)
+                                .height(36.dp)
+                                .clip(CircleShape)
+                                .background(accent),
+                        )
+                        Spacer(modifier = Modifier.width(12.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = c.name,
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                textDecoration = if (skipped) TextDecoration.LineThrough else TextDecoration.None,
+                                color = if (skipped) t.textTertiary else t.textPrimary,
+                            )
+                            Spacer(modifier = Modifier.height(3.dp))
+                            Text(
+                                text = listOfNotNull(
+                                    "第${c.startPeriod}-${c.endPeriod}节 ($sTime-$eTime)",
+                                    c.room,
+                                    c.teacher,
+                                ).joinToString(" · "),
+                                fontSize = 12.sp,
+                                color = t.textTertiary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        if (skipped) {
+                            Text(
+                                text = "已停课",
+                                fontSize = 11.sp,
+                                color = t.danger,
+                                modifier = Modifier
+                                    .clip(CircleShape)
+                                    .background(t.danger.copy(alpha = 0.14f))
+                                    .padding(horizontal = 8.dp, vertical = 3.dp),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        item { Spacer(modifier = Modifier.navigationBarsPadding()) }
+    }
+}
+
+@Composable
+private fun MasterCoursesAndPracticalView(
+    courses: List<Course>,
+    practicals: List<PracticalCourse>,
+    colorMap: Map<String, Color>,
+    overriddenIds: Set<String>,
+    onCourseTap: (Course) -> Unit,
+    onSchedulePractical: (PracticalCourse) -> Unit,
+) {
+    val t = LocalHautTokens.current
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 4.dp, bottom = 112.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        if (practicals.isNotEmpty()) {
+            item { SectionEyebrow("待排实践与线上课（${practicals.size}）") }
+            items(practicals) { p ->
+                GlassCard(radius = 18.dp, padding = PaddingValues(14.dp), accentTint = t.secondary) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(text = p.name, fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold, color = t.textPrimary)
+                            Spacer(modifier = Modifier.height(3.dp))
+                            Text(
+                                text = listOfNotNull(p.rawWeeks, p.teacher, p.credits?.let { "$it 学分" }).joinToString(" · "),
+                                fontSize = 12.sp,
+                                color = t.textSecondary,
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Surface(
+                            onClick = { onSchedulePractical(p) },
+                            shape = CircleShape,
+                            color = t.primary.copy(alpha = 0.16f),
+                        ) {
+                            Text(
+                                text = "排入课表",
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = t.primary,
+                                modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        item { SectionEyebrow("全学期已排课程时段（${courses.size}）") }
+        items(courses.sortedWith(compareBy<Course> { it.day }.thenBy { it.startPeriod })) { c ->
+            val accent = colorMap[c.name] ?: HautTokens.courseColor(c.name)
+            val isEdited = overriddenIds.contains(c.id)
+            GlassCard(
+                radius = 18.dp,
+                padding = PaddingValues(14.dp),
+                onClick = { onCourseTap(c) },
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box(
+                        modifier = Modifier
+                            .width(3.5.dp)
+                            .height(32.dp)
+                            .clip(CircleShape)
+                            .background(accent),
+                    )
+                    Spacer(modifier = Modifier.width(11.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                text = c.name,
+                                fontSize = 14.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = t.textPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false),
+                            )
+                            if (c.isCustom || isEdited) {
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = if (c.isCustom) "自添" else "已改",
+                                    fontSize = 10.sp,
+                                    color = t.primary,
+                                    modifier = Modifier
+                                        .clip(CircleShape)
+                                        .background(t.primary.copy(alpha = 0.14f))
+                                        .padding(horizontal = 6.dp, vertical = 1.dp),
+                                )
+                            }
+                        }
+                        Spacer(modifier = Modifier.height(2.dp))
+                        Text(
+                            text = listOfNotNull(
+                                "${PeriodTimes.weekFull[c.day - 1]} ${c.startPeriod}-${c.endPeriod}节",
+                                c.rawWeeks,
+                                c.shortRoom ?: c.room,
+                            ).joinToString(" · "),
+                            fontSize = 12.sp,
+                            color = t.textTertiary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    Icon(HautIcons.Edit, contentDescription = "编辑", tint = t.textTertiary, modifier = Modifier.size(16.dp))
+                }
+            }
+        }
+        item { Spacer(modifier = Modifier.navigationBarsPadding()) }
     }
 }
 
@@ -800,60 +1032,12 @@ private fun layoutCourses(courses: List<Course>): List<PlacedCourse> {
             for (other in list) {
                 if (other === c) continue
                 val overlaps = !(other.endPeriod < c.startPeriod || other.startPeriod > c.endPeriod)
-                if (overlaps) {
-                    maxLane = maxOf(maxLane, laneOf[other] ?: 0)
-                }
+                if (overlaps) maxLane = maxOf(maxLane, laneOf[other] ?: 0)
             }
             out.add(PlacedCourse(c, laneOf[c] ?: 0, (maxLane + 1).coerceIn(1, 3)))
         }
     }
     return out
-}
-
-private fun computeNextGlance(
-    courses: List<Course>,
-    currentWeek: Int,
-    periods: List<Pair<String, String>>,
-    today: LocalDate,
-    nowTime: LocalTime,
-): NextGlance {
-    val todayDay = today.dayOfWeek.value
-    fun periodRange(c: Course): Pair<LocalTime?, LocalTime?> {
-        val sStr = periods.getOrNull(c.startPeriod - 1)?.first ?: return null to null
-        val eStr = periods.getOrNull(c.endPeriod - 1)?.second ?: return null to null
-        val st = runCatching { LocalTime.parse(sStr) }.getOrNull()
-        val et = runCatching { LocalTime.parse(eStr) }.getOrNull()
-        return st to et
-    }
-
-    val todayList = courses
-        .filter { it.day == todayDay && it.activeIn(currentWeek) }
-        .sortedBy { it.startPeriod }
-
-    for (c in todayList) {
-        val (st, et) = periodRange(c)
-        if (st == null || et == null) continue
-        val rangeTxt = "$st - $et"
-        if (!nowTime.isBefore(st) && nowTime.isBefore(et)) {
-            val remain = ChronoUnit.MINUTES.between(nowTime, et).coerceAtLeast(1)
-            return NextGlance.Ongoing(c, remain, rangeTxt)
-        }
-        if (nowTime.isBefore(st)) {
-            val inMin = ChronoUnit.MINUTES.between(nowTime, st).coerceAtLeast(1)
-            return NextGlance.UpcomingToday(c, inMin, rangeTxt)
-        }
-    }
-
-    val tomorrowDay = if (todayDay == 7) 1 else todayDay + 1
-    val tomorrowWeek = if (todayDay == 7) currentWeek + 1 else currentWeek
-    val tomorrowFirst = courses
-        .filter { it.day == tomorrowDay && it.activeIn(tomorrowWeek) }
-        .minByOrNull { it.startPeriod }
-    val tRange = tomorrowFirst?.let {
-        val (st, et) = periodRange(it)
-        if (st != null && et != null) "$st - $et" else null
-    }
-    return NextGlance.AllDone(tomorrowFirst, tRange)
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -862,11 +1046,16 @@ private fun CourseDetailSheet(
     course: Course,
     accentColor: Color,
     periods: List<Pair<String, String>>,
+    dateLabel: String?,
+    isSkipped: Boolean,
+    isOverridden: Boolean,
+    onToggleSkip: (() -> Unit)?,
+    onEdit: () -> Unit,
+    onResetOverride: (() -> Unit)?,
     onDelete: (() -> Unit)?,
     onDismiss: () -> Unit,
 ) {
     val t = LocalHautTokens.current
-    val accent = accentColor
     val startStr = periods.getOrNull(course.startPeriod - 1)?.first
     val endStr = periods.getOrNull(course.endPeriod - 1)?.second
     val timeDetail = buildString {
@@ -892,16 +1081,11 @@ private fun CourseDetailSheet(
                         .width(4.dp)
                         .height(34.dp)
                         .clip(CircleShape)
-                        .background(accent),
+                        .background(accentColor),
                 )
                 Spacer(modifier = Modifier.width(12.dp))
                 Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = course.name,
-                        fontSize = 19.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = t.textPrimary,
-                    )
+                    Text(text = course.name, fontSize = 19.sp, fontWeight = FontWeight.Bold, color = t.textPrimary)
                     if (!course.nature.isNullOrBlank() || !course.credits.isNullOrBlank()) {
                         Spacer(modifier = Modifier.height(2.dp))
                         Text(
@@ -918,17 +1102,53 @@ private fun CourseDetailSheet(
             if (!course.teacher.isNullOrBlank()) DetailRow(HautIcons.User, course.teacher)
             if (!course.rawWeeks.isNullOrBlank()) DetailRow(HautIcons.Repeat, course.rawWeeks)
 
-            if (onDelete != null) {
-                Spacer(modifier = Modifier.height(10.dp))
-                TextButton(onClick = onDelete) {
-                    Icon(
-                        imageVector = HautIcons.Trash,
-                        contentDescription = null,
-                        tint = t.danger,
-                        modifier = Modifier.size(16.dp),
+            Spacer(modifier = Modifier.height(10.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                if (onToggleSkip != null && dateLabel != null) {
+                    Surface(
+                        onClick = onToggleSkip,
+                        modifier = Modifier.weight(1f),
+                        shape = RoundedCornerShape(14.dp),
+                        color = if (isSkipped) t.primary.copy(alpha = 0.16f) else t.well,
+                    ) {
+                        Text(
+                            text = if (isSkipped) "恢复 $dateLabel 上课" else "$dateLabel 停课一次",
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = if (isSkipped) t.primary else t.textPrimary,
+                            modifier = Modifier.padding(vertical = 11.dp, horizontal = 12.dp),
+                        )
+                    }
+                }
+                Surface(
+                    onClick = onEdit,
+                    modifier = Modifier.weight(1f),
+                    shape = RoundedCornerShape(14.dp),
+                    color = t.primary.copy(alpha = 0.14f),
+                ) {
+                    Text(
+                        text = "编辑时间/教室",
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = t.primary,
+                        modifier = Modifier.padding(vertical = 11.dp, horizontal = 12.dp),
                     )
+                }
+            }
+
+            if (isOverridden && onResetOverride != null) {
+                TextButton(onClick = onResetOverride) {
+                    Text(text = "还原教务原始排课", fontSize = 13.sp, color = t.textSecondary)
+                }
+            }
+            if (onDelete != null) {
+                TextButton(onClick = onDelete) {
+                    Icon(HautIcons.Trash, null, tint = t.danger, modifier = Modifier.size(16.dp))
                     Spacer(modifier = Modifier.width(6.dp))
-                    Text(text = "删除这门自定义课程", color = t.danger, fontSize = 13.5.sp)
+                    Text(text = "删除这门课程", color = t.danger, fontSize = 13.5.sp)
                 }
             }
         }
@@ -942,12 +1162,7 @@ private fun DetailRow(icon: ImageVector, text: String) {
         modifier = Modifier.padding(bottom = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = null,
-            tint = t.textTertiary,
-            modifier = Modifier.size(16.dp),
-        )
+        Icon(icon, null, tint = t.textTertiary, modifier = Modifier.size(16.dp))
         Spacer(modifier = Modifier.width(10.dp))
         Text(text = text, fontSize = 14.sp, color = t.textPrimary)
     }
@@ -955,79 +1170,27 @@ private fun DetailRow(icon: ImageVector, text: String) {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun PracticalCoursesSheet(
-    items: List<PracticalCourse>,
-    onDismiss: () -> Unit,
-) {
-    val t = LocalHautTokens.current
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = if (t.isDark) Color(0xFF10192E) else Color(0xFFFDFEFF),
-        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 20.dp)
-                .padding(bottom = 28.dp)
-                .verticalScroll(rememberScrollState()),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            Text(
-                text = "实践环节与线上课程",
-                fontSize = 18.sp,
-                fontWeight = FontWeight.Bold,
-                color = t.textPrimary,
-            )
-            Text(
-                text = "正方未分配固定上课节次的集中实践或慕课",
-                fontSize = 12.sp,
-                color = t.textTertiary,
-            )
-            Spacer(modifier = Modifier.height(2.dp))
-            for (p in items) {
-                GlassCard(
-                    radius = 16.dp,
-                    padding = PaddingValues(14.dp),
-                ) {
-                    Text(
-                        text = p.name,
-                        fontSize = 14.5.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = t.textPrimary,
-                    )
-                    Spacer(modifier = Modifier.height(4.dp))
-                    Text(
-                        text = listOfNotNull(p.rawWeeks, p.teacher, p.credits?.let { "$it 学分" }).joinToString(" · "),
-                        fontSize = 12.sp,
-                        color = t.textSecondary,
-                    )
-                    if (!p.note.isNullOrBlank()) {
-                        Spacer(modifier = Modifier.height(4.dp))
-                        Text(text = p.note, fontSize = 11.5.sp, color = t.textTertiary)
-                    }
-                }
-            }
-        }
-    }
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun AddCustomCourseSheet(
-    defaultWeek: Int,
+private fun EditOrAddCourseSheet(
+    title: String,
+    initialName: String,
+    initialRoom: String,
+    initialTeacher: String,
+    initialDay: Int,
+    initialStart: Int,
+    initialEnd: Int,
+    initialWeeks: String,
+    buttonLabel: String,
     onConfirm: (name: String, room: String, teacher: String, day: Int, start: Int, end: Int, weeks: Set<Int>, rawWeeks: String) -> Unit,
     onDismiss: () -> Unit,
 ) {
     val t = LocalHautTokens.current
-    var name by remember { mutableStateOf("") }
-    var room by remember { mutableStateOf("") }
-    var teacher by remember { mutableStateOf("") }
-    var day by remember { mutableIntStateOf(1) }
-    var startPeriod by remember { mutableIntStateOf(1) }
-    var endPeriod by remember { mutableIntStateOf(2) }
-    var rawWeeks by remember { mutableStateOf("1-16周") }
+    var name by remember { mutableStateOf(initialName) }
+    var room by remember { mutableStateOf(initialRoom) }
+    var teacher by remember { mutableStateOf(initialTeacher) }
+    var day by remember { mutableIntStateOf(initialDay) }
+    var startPeriod by remember { mutableIntStateOf(initialStart) }
+    var endPeriod by remember { mutableIntStateOf(initialEnd) }
+    var rawWeeks by remember { mutableStateOf(initialWeeks) }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -1043,12 +1206,7 @@ private fun AddCustomCourseSheet(
                 .padding(bottom = 24.dp)
                 .verticalScroll(rememberScrollState()),
         ) {
-            Text(
-                text = "添加自定义课程",
-                fontSize = 18.sp,
-                fontWeight = FontWeight.Bold,
-                color = t.textPrimary,
-            )
+            Text(text = title, fontSize = 18.sp, fontWeight = FontWeight.Bold, color = t.textPrimary)
             Spacer(modifier = Modifier.height(14.dp))
             GlassInputField(value = name, onValueChange = { name = it }, placeholder = "课程名称（必填）")
             Spacer(modifier = Modifier.height(10.dp))
@@ -1065,12 +1223,12 @@ private fun AddCustomCourseSheet(
             Spacer(modifier = Modifier.height(14.dp))
             Text(text = "星期", fontSize = 12.sp, color = t.textTertiary)
             Spacer(modifier = Modifier.height(6.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                 for (d in 1..7) {
                     FilterChip(
                         selected = day == d,
                         onClick = { day = d },
-                        label = { Text(PeriodTimes.weekLabels[d - 1], fontSize = 12.sp) },
+                        label = { Text(PeriodTimes.weekLabels[d - 1], fontSize = 11.5.sp) },
                         colors = FilterChipDefaults.filterChipColors(
                             selectedContainerColor = t.primary.copy(alpha = 0.22f),
                             selectedLabelColor = t.primary,
@@ -1090,7 +1248,7 @@ private fun AddCustomCourseSheet(
                     fontWeight = FontWeight.Medium,
                     color = t.textPrimary,
                 )
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                     for (pair in listOf(1 to 2, 3 to 4, 5 to 6, 7 to 8, 9 to 10)) {
                         val sel = startPeriod == pair.first && endPeriod == pair.second
                         Surface(
@@ -1100,9 +1258,9 @@ private fun AddCustomCourseSheet(
                         ) {
                             Text(
                                 text = "${pair.first}-${pair.second}",
-                                fontSize = 11.5.sp,
+                                fontSize = 11.sp,
                                 color = if (sel) t.primary else t.textSecondary,
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
                             )
                         }
                     }
@@ -1110,13 +1268,50 @@ private fun AddCustomCourseSheet(
             }
             Spacer(modifier = Modifier.height(18.dp))
             PrimaryGradientButton(
-                label = "保存到课表",
+                label = buttonLabel,
                 enabled = name.isNotBlank(),
                 onClick = {
-                    val weeks = Course.parseWeeks(rawWeeks).ifEmpty { setOf(defaultWeek) }
+                    val weeks = Course.parseWeeks(rawWeeks).ifEmpty { (1..16).toSet() }
                     onConfirm(name, room, teacher, day, startPeriod, endPeriod, weeks, rawWeeks)
                 },
             )
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun ShareScheduleSheet(
+    week: Int,
+    onShareText: () -> Unit,
+    onExportIcs: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val t = LocalHautTokens.current
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        containerColor = if (t.isDark) Color(0xFF10192E) else Color(0xFFFDFEFF),
+        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 22.dp)
+                .padding(bottom = 28.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Text(text = "分享与导出课表", fontSize = 18.sp, fontWeight = FontWeight.Bold, color = t.textPrimary)
+            Text(text = "可将第 $week 周课表发给好友，或导出标准 .ics 导入手机系统日历。", fontSize = 12.sp, color = t.textTertiary)
+            Spacer(modifier = Modifier.height(4.dp))
+            GlassCard(radius = 18.dp, padding = PaddingValues(15.dp), onClick = onShareText) {
+                Text(text = "分享第 $week 周文本课表", fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = t.textPrimary)
+                Text(text = "生成整洁的每日节次与教室清单，一键发送微信 / QQ", fontSize = 12.sp, color = t.textSecondary)
+            }
+            GlassCard(radius = 18.dp, padding = PaddingValues(15.dp), accentTint = t.primary, onClick = onExportIcs) {
+                Text(text = "导出整学期日历 (.ics)", fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = t.primary)
+                Text(text = "标准 RFC 5545 日历文件，直接导入小米 / OPPO / 苹果日历", fontSize = 12.sp, color = t.textSecondary)
+            }
         }
     }
 }

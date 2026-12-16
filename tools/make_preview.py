@@ -7,10 +7,10 @@ ROBO = ROOT / "app" / "build" / "outputs" / "roborazzi"
 OUT = ROOT / "docs" / "assets" / "preview.png"
 
 SCREENS = [
-    ROBO / "schedule_dark.png",
-    ROBO / "grade_light.png",
-    ROBO / "exam_dark.png",
-    ROBO / "more_light.png",
+    ROBO / "today_dark.png",
+    ROBO / "schedule_light.png",
+    ROBO / "academic_grade_dark.png",
+    ROBO / "campus_light.png",
 ]
 
 

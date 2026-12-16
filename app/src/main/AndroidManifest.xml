@@ -100,5 +100,16 @@
                 <action android:name="cn.edu.haut.hautbox.CLASS_REMIND" />
             </intent-filter>
         </receiver>
+
+        <!-- 日历 (.ics) 临时导出分享 -->
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.fileprovider"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/file_paths" />
+        </provider>
     </application>
 </manifest>

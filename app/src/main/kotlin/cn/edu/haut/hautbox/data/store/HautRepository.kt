@@ -15,10 +15,15 @@ import cn.edu.haut.hautbox.core.net.ZfHttp
 import cn.edu.haut.hautbox.core.security.SecureStore
 import cn.edu.haut.hautbox.data.api.ZfApi
 import cn.edu.haut.hautbox.data.cache.JsonCache
+import cn.edu.haut.hautbox.data.campus.FocusAnalyzer
+import cn.edu.haut.hautbox.data.campus.FocusSession
+import cn.edu.haut.hautbox.data.campus.UtilityMeterRecord
+import cn.edu.haut.hautbox.data.campus.WanxiaoUtilityClient
 import cn.edu.haut.hautbox.data.demo.DemoData
 import cn.edu.haut.hautbox.data.model.Course
 import cn.edu.haut.hautbox.data.model.ExamItem
 import cn.edu.haut.hautbox.data.model.GradeItem
+import cn.edu.haut.hautbox.data.model.PracticalCourse
 import cn.edu.haut.hautbox.data.model.ScheduleData
 import cn.edu.haut.hautbox.data.model.Term
 import cn.edu.haut.hautbox.widget.ClassReminder
@@ -57,6 +62,61 @@ enum class VisualStyle(val label: String) {
     CRISP("清风极简"),
 }
 
+data class CourseOverride(
+    val courseId: String,
+    val name: String,
+    val room: String?,
+    val teacher: String?,
+    val day: Int,
+    val startPeriod: Int,
+    val endPeriod: Int,
+    val weeks: Set<Int>,
+    val rawWeeks: String?,
+) {
+    fun applyTo(c: Course): Course = c.copy(
+        name = name,
+        room = room,
+        teacher = teacher,
+        day = day,
+        startPeriod = startPeriod,
+        endPeriod = endPeriod,
+        weeks = weeks,
+        rawWeeks = rawWeeks,
+    )
+
+    fun toJson(): JSONObject = JSONObject()
+        .put("id", courseId)
+        .put("name", name)
+        .put("room", room ?: "")
+        .put("teacher", teacher ?: "")
+        .put("day", day)
+        .put("s", startPeriod)
+        .put("e", endPeriod)
+        .put("w", JSONArray(weeks.sorted()))
+        .put("rw", rawWeeks ?: "")
+
+    companion object {
+        fun fromJson(o: JSONObject): CourseOverride? {
+            val id = o.optString("id", "").ifEmpty { return null }
+            val name = o.optString("name", "").ifEmpty { return null }
+            val wa = o.optJSONArray("w")
+            val weeks = LinkedHashSet<Int>()
+            if (wa != null) for (i in 0 until wa.length()) weeks.add(wa.optInt(i))
+            return CourseOverride(
+                courseId = id,
+                name = name,
+                room = o.optString("room", "").ifEmpty { null },
+                teacher = o.optString("teacher", "").ifEmpty { null },
+                day = o.optInt("day", 1).coerceIn(1, 7),
+                startPeriod = o.optInt("s", 1).coerceIn(1, 12),
+                endPeriod = o.optInt("e", 2).coerceIn(1, 12),
+                weeks = weeks,
+                rawWeeks = o.optString("rw", "").ifEmpty { null },
+            )
+        }
+    }
+}
+
 data class AppUiState(
     val initialized: Boolean = false,
     val loggedIn: Boolean = false,
@@ -82,6 +142,11 @@ data class AppUiState(
     val periods: List<Pair<String, String>> = PeriodTimes.defaults,
     val termStartOverride: LocalDate? = null,
     val classRemind: Boolean = true,
+    val skippedClassKeys: Set<String> = emptySet(),
+    val overriddenCourseIds: Set<String> = emptySet(),
+    val utilityAccount: String = "",
+    val utilityRecords: List<UtilityMeterRecord> = emptyList(),
+    val focusSessions: List<FocusSession> = emptyList(),
     val wifiSsid: String = "",
     val wifiUser: String = "",
     val wifiPass: String = "",
@@ -92,6 +157,9 @@ data class AppUiState(
     val wifiAutoDiscover: Boolean = true,
 ) {
     val hasSessionOrDemo: Boolean get() = loggedIn || demoMode
+
+    fun isSkippedOn(date: LocalDate, courseId: String): Boolean =
+        skippedClassKeys.contains("${date}::$courseId")
 
     fun gradeTermOptions(): List<Term> {
         val base = if (terms.isEmpty()) listOfNotNull(activeTerm) else terms
@@ -128,6 +196,8 @@ class HautRepository(context: Context) {
     val state: StateFlow<AppUiState> = _state.asStateFlow()
 
     private var customCourses: List<Course> = emptyList()
+    private var rawSyncedCourses: List<Course> = emptyList()
+    private var courseOverrides: Map<String, CourseOverride> = emptyMap()
 
     fun initialize() {
         if (_state.value.initialized) return
@@ -148,6 +218,11 @@ class HautRepository(context: Context) {
         }
         val classRemind = prefs.getBoolean("classRemind", true)
         customCourses = loadCustomCourses()
+        courseOverrides = loadOverrides()
+        val skipped = prefs.getStringSet("skippedClassKeys", emptySet()).orEmpty().toSet()
+        val utilAcc = prefs.getString("utilityAccount", "").orEmpty()
+        val utilRecs = loadUtilityRecords()
+        val focusList = FocusAnalyzer.loadFromPrefs(prefs)
 
         val savedStudentId = prefs.getString("studentId", null)
         val savedStudentName = prefs.getString("studentName", null)
@@ -165,6 +240,11 @@ class HautRepository(context: Context) {
                 periods = periods,
                 termStartOverride = overrideDate,
                 classRemind = classRemind,
+                skippedClassKeys = skipped,
+                overriddenCourseIds = courseOverrides.keys.toSet(),
+                utilityAccount = utilAcc,
+                utilityRecords = utilRecs,
+                focusSessions = focusList,
                 wifiSsid = wifiCfg.ssid,
                 wifiUser = wifiCfg.user.ifEmpty { savedStudentId.orEmpty() },
                 wifiPass = wifiCfg.pass,
@@ -253,6 +333,22 @@ class HautRepository(context: Context) {
         val demoExams = DemoData.exams().sortedWith(examComparator)
         val demoGradesMap = DemoData.gradesByTerm()
         val nowMs = System.currentTimeMillis()
+        val demoUtility = _state.value.utilityRecords.ifEmpty {
+            listOf(
+                UtilityMeterRecord("demo-u1", nowMs - TimeUnit.DAYS.toMillis(6), "莲花街 F06-412", 84.5, 11.2, "在线同步"),
+                UtilityMeterRecord("demo-u2", nowMs - TimeUnit.DAYS.toMillis(4), "莲花街 F06-412", 75.2, 10.6, "在线同步"),
+                UtilityMeterRecord("demo-u3", nowMs - TimeUnit.DAYS.toMillis(2), "莲花街 F06-412", 66.8, 9.9, "在线同步"),
+                UtilityMeterRecord("demo-u4", nowMs - TimeUnit.HOURS.toMillis(3), "莲花街 F06-412", 58.4, 9.3, "在线同步"),
+            )
+        }
+        val demoFocus = _state.value.focusSessions.ifEmpty {
+            listOf(
+                FocusSession("df-1", "数据结构与算法", 45, nowMs - TimeUnit.DAYS.toMillis(3)),
+                FocusSession("df-2", "操作系统原理", 25, nowMs - TimeUnit.DAYS.toMillis(2)),
+                FocusSession("df-3", "高等数学 A（下）", 50, nowMs - TimeUnit.DAYS.toMillis(1)),
+                FocusSession("df-4", "数据结构与算法", 25, nowMs - TimeUnit.HOURS.toMillis(2)),
+            )
+        }
         _state.update {
             it.copy(
                 demoMode = true,
@@ -265,6 +361,8 @@ class HautRepository(context: Context) {
                 grades = demoGradesMap[term.key].orEmpty(),
                 terms = DemoData.terms,
                 activeTerm = term,
+                utilityRecords = demoUtility,
+                focusSessions = demoFocus,
                 offline = false,
                 loading = false,
                 error = null,
@@ -454,7 +552,7 @@ class HautRepository(context: Context) {
         _state.update { it.copy(gradeLoading = false) }
     }
 
-    // ---------------------------------------------------------------- 自定义课程
+    // ---------------------------------------------------------------- 自定义课程 / 编辑覆盖 / 单日停课 / 实践排课
     fun addCustomCourse(
         name: String,
         room: String,
@@ -464,6 +562,7 @@ class HautRepository(context: Context) {
         endPeriod: Int,
         weeks: Set<Int>,
         rawWeeks: String,
+        nature: String = "自定义",
     ) {
         val course = Course(
             id = "custom-${System.currentTimeMillis()}",
@@ -475,12 +574,66 @@ class HautRepository(context: Context) {
             endPeriod = maxOf(startPeriod, endPeriod).coerceIn(1, 12),
             weeks = weeks,
             rawWeeks = rawWeeks.trim().ifEmpty { null },
-            nature = "自定义",
+            nature = nature,
             isCustom = true,
         )
         customCourses = customCourses + course
         saveCustomCourses(customCourses)
         reapplyScheduleWithCustom()
+    }
+
+    fun schedulePracticalCourse(
+        practical: PracticalCourse,
+        day: Int,
+        startPeriod: Int,
+        endPeriod: Int,
+        room: String,
+        weeks: Set<Int>,
+        rawWeeks: String,
+    ) {
+        addCustomCourse(
+            name = practical.name,
+            room = room,
+            teacher = practical.teacher.orEmpty(),
+            day = day,
+            startPeriod = startPeriod,
+            endPeriod = endPeriod,
+            weeks = weeks,
+            rawWeeks = rawWeeks,
+            nature = "实践排课",
+        )
+    }
+
+    fun saveCourseOverride(override: CourseOverride) {
+        courseOverrides = courseOverrides + (override.courseId to override)
+        saveOverrides(courseOverrides)
+        val cur = _state.value.schedule ?: return
+        val term = _state.value.activeTerm ?: cur.term ?: TermCalendar.currentTerm()
+        val rebuilt = rawSyncedCourses.map { courseOverrides[it.id]?.applyTo(it) ?: it } + customCourses
+        val updated = cur.copy(courses = rebuilt)
+        _state.update { it.copy(schedule = updated, overriddenCourseIds = courseOverrides.keys.toSet()) }
+        pushWidgetSnapshot(updated, term)
+    }
+
+    fun resetCourseOverride(courseId: String) {
+        courseOverrides = courseOverrides - courseId
+        saveOverrides(courseOverrides)
+        val cur = _state.value.schedule ?: return
+        val term = _state.value.activeTerm ?: cur.term ?: TermCalendar.currentTerm()
+        val rebuilt = rawSyncedCourses.map { courseOverrides[it.id]?.applyTo(it) ?: it } + customCourses
+        val updated = cur.copy(courses = rebuilt)
+        _state.update { it.copy(schedule = updated, overriddenCourseIds = courseOverrides.keys.toSet()) }
+        pushWidgetSnapshot(updated, term)
+    }
+
+    fun toggleSkipClass(date: LocalDate, courseId: String): Boolean {
+        val key = "${date}::$courseId"
+        val current = _state.value.skippedClassKeys
+        val nowSkipped = !current.contains(key)
+        val updated = if (nowSkipped) current + key else current - key
+        prefs.edit().putStringSet("skippedClassKeys", updated).apply()
+        _state.update { it.copy(skippedClassKeys = updated) }
+        return nowSkipped
     }
 
     fun removeCustomCourse(courseId: String) {
@@ -492,10 +645,56 @@ class HautRepository(context: Context) {
     private fun reapplyScheduleWithCustom() {
         val cur = _state.value.schedule ?: return
         val term = _state.value.activeTerm ?: cur.term ?: TermCalendar.currentTerm()
-        val base = cur.courses.filterNot { it.isCustom }
-        val updated = cur.copy(courses = base + customCourses)
+        val base = rawSyncedCourses.ifEmpty { cur.courses.filterNot { it.isCustom } }
+        val updated = cur.copy(courses = base.map { courseOverrides[it.id]?.applyTo(it) ?: it } + customCourses)
         _state.update { it.copy(schedule = updated) }
         pushWidgetSnapshot(updated, term)
+    }
+
+    // ---------------------------------------------------------------- 水电与自习专注
+    fun addUtilityRecord(roomName: String, electricKwh: Double, waterTons: Double?, source: String = "手工记录") {
+        val rec = UtilityMeterRecord(
+            id = "u-${System.currentTimeMillis()}",
+            timestampMillis = System.currentTimeMillis(),
+            roomName = roomName.trim().ifEmpty { "宿舍" },
+            electricKwh = electricKwh,
+            waterTons = waterTons,
+            source = source,
+        )
+        val updated = (_state.value.utilityRecords + rec).sortedBy { it.timestampMillis }.takeLast(60)
+        saveUtilityRecords(updated)
+        _state.update { it.copy(utilityRecords = updated) }
+    }
+
+    fun removeUtilityRecord(id: String) {
+        val updated = _state.value.utilityRecords.filterNot { it.id == id }
+        saveUtilityRecords(updated)
+        _state.update { it.copy(utilityRecords = updated) }
+    }
+
+    suspend fun queryUtilityOnline(account: String): Result<UtilityMeterRecord> {
+        val clean = account.trim()
+        prefs.edit().putString("utilityAccount", clean).apply()
+        _state.update { it.copy(utilityAccount = clean) }
+        val res = withContext(Dispatchers.IO) { WanxiaoUtilityClient.queryRoomLatest(clean) }
+        res.onSuccess { rec ->
+            val updated = (_state.value.utilityRecords + rec).sortedBy { it.timestampMillis }.takeLast(60)
+            saveUtilityRecords(updated)
+            _state.update { it.copy(utilityRecords = updated) }
+        }
+        return res
+    }
+
+    fun recordFocusSession(courseName: String, durationMinutes: Int) {
+        val session = FocusSession(
+            id = "f-${System.currentTimeMillis()}",
+            courseName = courseName.ifBlank { "自由自习" },
+            durationMinutes = durationMinutes.coerceAtLeast(1),
+            completedAtMillis = System.currentTimeMillis(),
+        )
+        val updated = (_state.value.focusSessions + session).takeLast(120)
+        FocusAnalyzer.saveToPrefs(prefs, updated)
+        _state.update { it.copy(focusSessions = updated) }
     }
 
     // ---------------------------------------------------------------- 偏好设置
@@ -747,6 +946,8 @@ class HautRepository(context: Context) {
         val override = _state.value.termStartOverride
         val week = if (isCurrent) TermCalendar.weekOf(term, override = override) else null
         val (start, totalWeeks) = TermCalendar.startOf(term, override = override)
+        rawSyncedCourses = rawData.courses.filterNot { it.isCustom }
+        val merged = rawSyncedCourses.map { courseOverrides[it.id]?.applyTo(it) ?: it } + customCourses
         return rawData.copy(
             student = rawData.student.copy(
                 currentWeek = week,
@@ -754,7 +955,7 @@ class HautRepository(context: Context) {
                 termName = term.displayLabel,
                 termStart = start.toString(),
             ),
-            courses = rawData.courses.filterNot { it.isCustom } + customCourses,
+            courses = merged,
             term = term,
         )
     }
@@ -863,6 +1064,40 @@ class HautRepository(context: Context) {
     private fun saveCustomCourses(list: List<Course>) {
         val arr = JSONArray().apply { list.forEach { put(it.toCustomJson()) } }
         prefs.edit().putString("customCourses", arr.toString()).apply()
+    }
+
+    private fun loadOverrides(): Map<String, CourseOverride> {
+        val raw = prefs.getString("courseOverrides", null) ?: return emptyMap()
+        return runCatching {
+            val arr = JSONArray(raw)
+            buildMap {
+                for (i in 0 until arr.length()) {
+                    CourseOverride.fromJson(arr.getJSONObject(i))?.let { put(it.courseId, it) }
+                }
+            }
+        }.getOrDefault(emptyMap())
+    }
+
+    private fun saveOverrides(map: Map<String, CourseOverride>) {
+        val arr = JSONArray().apply { map.values.forEach { put(it.toJson()) } }
+        prefs.edit().putString("courseOverrides", arr.toString()).apply()
+    }
+
+    private fun loadUtilityRecords(): List<UtilityMeterRecord> {
+        val raw = prefs.getString("utilityRecords", null) ?: return emptyList()
+        return runCatching {
+            val arr = JSONArray(raw)
+            buildList {
+                for (i in 0 until arr.length()) {
+                    UtilityMeterRecord.fromJson(arr.getJSONObject(i))?.let { add(it) }
+                }
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    private fun saveUtilityRecords(list: List<UtilityMeterRecord>) {
+        val arr = JSONArray().apply { list.forEach { put(it.toJson()) } }
+        prefs.edit().putString("utilityRecords", arr.toString()).apply()
     }
 
     companion object {

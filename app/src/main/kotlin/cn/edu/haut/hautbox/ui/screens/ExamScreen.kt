@@ -53,6 +53,7 @@ fun ExamScreen(
     state: AppUiState,
     onRefresh: () -> Unit,
     nowMillis: Long = System.currentTimeMillis(),
+    embeddedHeader: Boolean = false,
 ) {
     val t = LocalHautTokens.current
     val all = state.exams
@@ -65,12 +66,17 @@ fun ExamScreen(
     val spotlight = upcoming.firstOrNull()
     val restUpcoming = if (upcoming.size > 1) upcoming.drop(1) else emptyList()
 
-    PageTopPadding {
+    val bodyContent: @Composable () -> Unit = {
         // 顶部标题
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(start = 20.dp, end = 16.dp, top = 6.dp, bottom = 10.dp),
+                .padding(
+                    start = 20.dp,
+                    end = 16.dp,
+                    top = if (embeddedHeader) 2.dp else 6.dp,
+                    bottom = 10.dp,
+                ),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Column(modifier = Modifier.weight(1f)) {
@@ -79,14 +85,16 @@ fun ExamScreen(
                     fontSize = 12.sp,
                     color = t.textTertiary,
                 )
-                Spacer(modifier = Modifier.height(3.dp))
-                Text(
-                    text = "考试",
-                    fontSize = 29.sp,
-                    fontWeight = FontWeight.Bold,
-                    letterSpacing = (-0.8).sp,
-                    color = t.textPrimary,
-                )
+                if (!embeddedHeader) {
+                    Spacer(modifier = Modifier.height(3.dp))
+                    Text(
+                        text = "考试",
+                        fontSize = 29.sp,
+                        fontWeight = FontWeight.Bold,
+                        letterSpacing = (-0.8).sp,
+                        color = t.textPrimary,
+                    )
+                }
             }
             if (upcoming.isNotEmpty()) {
                 Box(
@@ -149,6 +157,12 @@ fun ExamScreen(
             }
             item { Spacer(modifier = Modifier.navigationBarsPadding()) }
         }
+    }
+
+    if (embeddedHeader) {
+        Column(modifier = Modifier.fillMaxSize()) { bodyContent() }
+    } else {
+        PageTopPadding { bodyContent() }
     }
 }
 

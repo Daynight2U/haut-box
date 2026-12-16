@@ -40,13 +40,18 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import cn.edu.haut.hautbox.BuildConfig
 import cn.edu.haut.hautbox.core.calendar.TermCalendar
+import cn.edu.haut.hautbox.data.campus.FocusAnalyzer
+import cn.edu.haut.hautbox.data.campus.WanxiaoUtilityClient
+import cn.edu.haut.hautbox.data.model.Term
 import cn.edu.haut.hautbox.data.store.AppUiState
 import cn.edu.haut.hautbox.data.store.ThemeSetting
 import cn.edu.haut.hautbox.data.store.VisualStyle
+import cn.edu.haut.hautbox.ui.components.BentoTileCard
 import cn.edu.haut.hautbox.ui.components.GlassCard
 import cn.edu.haut.hautbox.ui.components.PageTopPadding
 import cn.edu.haut.hautbox.ui.components.SectionEyebrow
@@ -56,13 +61,19 @@ import cn.edu.haut.hautbox.wifi.WifiGuardState
 import java.time.DayOfWeek
 import java.time.LocalDate
 import java.time.temporal.TemporalAdjusters
+import java.util.Locale
 
 @Composable
-fun MoreScreen(
+fun CampusHubScreen(
     state: AppUiState,
     wifiGuard: WifiGuardState,
     onOpenWifi: () -> Unit,
     onOpenPeriods: () -> Unit,
+    onOpenLibrary: () -> Unit,
+    onOpenDorm: () -> Unit,
+    onOpenFocus: () -> Unit,
+    onOpenGuide: () -> Unit,
+    onExportIcs: () -> Unit,
     onQuickWifiAuth: () -> Unit,
     onSetTheme: (ThemeSetting) -> Unit,
     onSetStyle: (VisualStyle) -> Unit,
@@ -72,6 +83,7 @@ fun MoreScreen(
     onLoadDemo: () -> Unit,
     onClearCache: () -> Unit,
     onLogout: () -> Unit,
+    nowDate: LocalDate = LocalDate.now(),
 ) {
     val t = LocalHautTokens.current
     var showLogoutConfirm by remember { mutableStateOf(false) }
@@ -83,6 +95,8 @@ fun MoreScreen(
         append(state.studentId ?: "点击下方载入演示或登录教务")
         state.schedule?.student?.className?.let { append(" · $it") }
     }
+    val utilitySummary = remember(state.utilityRecords) { WanxiaoUtilityClient.analyze(state.utilityRecords) }
+    val focusStats = remember(state.focusSessions, nowDate) { FocusAnalyzer.summarize(state.focusSessions, today = nowDate) }
 
     PageTopPadding {
         Column(
@@ -93,7 +107,7 @@ fun MoreScreen(
             Text(text = "HAUT BOX v${BuildConfig.VERSION_NAME}", fontSize = 12.sp, color = t.textTertiary)
             Spacer(modifier = Modifier.height(3.dp))
             Text(
-                text = "更多",
+                text = "校园",
                 fontSize = 29.sp,
                 fontWeight = FontWeight.Bold,
                 letterSpacing = (-0.8).sp,
@@ -230,7 +244,64 @@ fun MoreScreen(
                 }
             }
 
-            // 3. 外观与质感
+            // 3. 2×2 校园服务工具箱
+            item {
+                SectionEyebrow("校园百宝箱")
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        BentoTileCard(
+                            icon = HautIcons.Book,
+                            title = "图书馆 OPAC",
+                            value = "馆藏检索",
+                            subtitle = "零登录查书 · 索书号定位",
+                            accent = t.primary,
+                            badge = "直连",
+                            onClick = onOpenLibrary,
+                            modifier = Modifier.weight(1f),
+                        )
+                        BentoTileCard(
+                            icon = HautIcons.Bolt,
+                            title = "宿舍水电",
+                            value = utilitySummary.latest?.let {
+                                "${String.format(Locale.US, "%.1f", it.electricKwh)} kWh"
+                            } ?: "去记一笔",
+                            subtitle = utilitySummary.estimatedDaysLeft?.let { "预计可用 $it 天" } ?: "支持完美校园联查",
+                            accent = if (utilitySummary.isLowBalance) t.warning else t.success,
+                            badge = if (utilitySummary.isLowBalance) "偏低" else null,
+                            onClick = onOpenDorm,
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        BentoTileCard(
+                            icon = HautIcons.Timer,
+                            title = "自习专注",
+                            value = "${focusStats.todayMinutes} 分钟",
+                            subtitle = "累计 ${focusStats.totalSessions} 次 · 7 日统计",
+                            accent = t.secondary,
+                            onClick = onOpenFocus,
+                            modifier = Modifier.weight(1f),
+                        )
+                        BentoTileCard(
+                            icon = HautIcons.Building,
+                            title = "双校区指南",
+                            value = "空课 · 热线",
+                            subtitle = "莲花街 / 嵩山路教学楼食堂",
+                            accent = t.primary,
+                            onClick = onOpenGuide,
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                }
+            }
+
+            // 4. 外观与质感
             item {
                 SectionEyebrow("外观与质感")
                 GlassCard(radius = 22.dp, padding = PaddingValues(vertical = 4.dp)) {
@@ -257,9 +328,9 @@ fun MoreScreen(
                 }
             }
 
-            // 4. 课表与桌面服务
+            // 5. 课表与桌面服务
             item {
-                SectionEyebrow("课表与服务")
+                SectionEyebrow("课表与导出")
                 GlassCard(radius = 22.dp, padding = PaddingValues(vertical = 4.dp)) {
                     NavActionRow(
                         icon = HautIcons.Clock,
@@ -284,6 +355,13 @@ fun MoreScreen(
                     )
                     RowDivider(indentStart = 50.dp)
                     NavActionRow(
+                        icon = HautIcons.Share,
+                        title = "导出本学期日历 (.ics)",
+                        subtitle = "一键导入系统日历 / Google Calendar，含上课地点",
+                        onClick = onExportIcs,
+                    )
+                    RowDivider(indentStart = 50.dp)
+                    NavActionRow(
                         icon = HautIcons.More,
                         title = "桌面小组件添加指引",
                         subtitle = "2×2 下一节课 · 4×2 今日课表",
@@ -292,14 +370,14 @@ fun MoreScreen(
                 }
             }
 
-            // 5. 数据与关于
+            // 6. 数据与关于
             item {
                 SectionEyebrow("数据与关于")
                 GlassCard(radius = 22.dp, padding = PaddingValues(vertical = 4.dp)) {
                     NavActionRow(
                         icon = HautIcons.Sparkles,
                         title = "载入演示数据",
-                        subtitle = "预览完整课表、GPA 趋势与考试倒计时",
+                        subtitle = "预览完整课表、水电曲线、专注统计与 GPA 模拟",
                         onClick = onLoadDemo,
                     )
                     RowDivider(indentStart = 50.dp)
@@ -358,7 +436,7 @@ fun MoreScreen(
 }
 
 @Composable
-private fun RowDivider(indentStart: androidx.compose.ui.unit.Dp = 16.dp) {
+private fun RowDivider(indentStart: Dp = 16.dp) {
     val t = LocalHautTokens.current
     HorizontalDivider(
         modifier = Modifier.padding(start = indentStart, end = 16.dp),
@@ -510,7 +588,7 @@ private fun WidgetGuideSheet(onDismiss: () -> Unit) {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun TermStartCalibrateSheet(
-    currentTerm: cn.edu.haut.hautbox.data.model.Term,
+    currentTerm: Term,
     currentOverride: LocalDate?,
     onSelect: (LocalDate?) -> Unit,
     onDismiss: () -> Unit,

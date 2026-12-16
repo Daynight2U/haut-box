@@ -11,6 +11,10 @@ import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import cn.edu.haut.hautbox.data.campus.FocusSession
+import cn.edu.haut.hautbox.data.campus.HautLibraryOpacClient
+import cn.edu.haut.hautbox.data.campus.LibraryHomeOverview
+import cn.edu.haut.hautbox.data.campus.UtilityMeterRecord
 import cn.edu.haut.hautbox.data.demo.DemoData
 import cn.edu.haut.hautbox.data.store.AppUiState
 import cn.edu.haut.hautbox.data.store.ThemeSetting
@@ -19,11 +23,15 @@ import cn.edu.haut.hautbox.ui.components.AuroraBackdrop
 import cn.edu.haut.hautbox.ui.components.FloatingGlassNavBar
 import cn.edu.haut.hautbox.ui.components.NavTabItem
 import cn.edu.haut.hautbox.ui.icons.HautIcons
-import cn.edu.haut.hautbox.ui.screens.ExamScreen
-import cn.edu.haut.hautbox.ui.screens.GradeScreen
+import cn.edu.haut.hautbox.ui.screens.AcademicScreen
+import cn.edu.haut.hautbox.ui.screens.CampusGuideScreen
+import cn.edu.haut.hautbox.ui.screens.CampusHubScreen
+import cn.edu.haut.hautbox.ui.screens.DormUtilityScreen
+import cn.edu.haut.hautbox.ui.screens.FocusTimerScreen
+import cn.edu.haut.hautbox.ui.screens.LibraryScreen
 import cn.edu.haut.hautbox.ui.screens.LoginScreen
-import cn.edu.haut.hautbox.ui.screens.MoreScreen
 import cn.edu.haut.hautbox.ui.screens.ScheduleScreen
+import cn.edu.haut.hautbox.ui.screens.TodayScreen
 import cn.edu.haut.hautbox.ui.screens.WifiScreen
 import cn.edu.haut.hautbox.ui.theme.HautBoxTheme
 import cn.edu.haut.hautbox.ui.theme.LocalFontFamilyOverride
@@ -84,6 +92,21 @@ class UiScreenshotTest {
         val exams = DemoData.exams(now = fixedNow)
         val gradesMap = DemoData.gradesByTerm()
         val nowMs = fixedMillis
+        val dayMs = 86_400_000L
+
+        val demoUtility = listOf(
+            UtilityMeterRecord("d1", nowMs - dayMs * 6, "莲花街2号楼-408", 112.4, 15.6, "完美校园"),
+            UtilityMeterRecord("d2", nowMs - dayMs * 3, "莲花街2号楼-408", 97.8, 13.8, "完美校园"),
+            UtilityMeterRecord("d3", nowMs - dayMs, "莲花街2号楼-408", 88.2, 12.6, "完美校园"),
+            UtilityMeterRecord("d4", nowMs, "莲花街2号楼-408", 84.6, 12.3, "在线同步"),
+        )
+        val demoFocus = listOf(
+            FocusSession("f1", "算法与数据结构", 45, nowMs - dayMs * 3),
+            FocusSession("f2", "计算机网络", 25, nowMs - dayMs * 2),
+            FocusSession("f3", "概率论与数理统计", 50, nowMs - dayMs),
+            FocusSession("f4", "面向对象程序设计", 25, nowMs - 3_600_000L),
+            FocusSession("f5", "大学英语（四）", 25, nowMs - 600_000L),
+        )
 
         return AppUiState(
             initialized = true,
@@ -102,6 +125,9 @@ class UiScreenshotTest {
             themeSetting = theme,
             visualStyle = VisualStyle.LIQUID_GLASS,
             blurTier = 1,
+            utilityAccount = sch.student.id.orEmpty(),
+            utilityRecords = demoUtility,
+            focusSessions = demoFocus,
             wifiSsid = "STU_HAUT",
             wifiUser = sch.student.id.orEmpty(),
             wifiHost = "172.16.154.130",
@@ -119,10 +145,10 @@ class UiScreenshotTest {
     ) {
         val state = demoState(theme)
         val navItems = listOf(
+            NavTabItem("今天", HautIcons.TodaySun),
             NavTabItem("课表", HautIcons.Calendar),
-            NavTabItem("考试", HautIcons.Exam),
-            NavTabItem("成绩", HautIcons.Grade),
-            NavTabItem("更多", HautIcons.More),
+            NavTabItem("学业", HautIcons.Grade),
+            NavTabItem("校园", HautIcons.More),
         )
         composeRule.setContent {
             CompositionLocalProvider(LocalFontFamilyOverride provides cjkFontFamily) {
@@ -150,106 +176,195 @@ class UiScreenshotTest {
         composeRule.onRoot().captureRoboImage("build/outputs/roborazzi/$name.png")
     }
 
+    @Test fun todayDark() = snap("today_dark", ThemeSetting.DARK, navTab = 0) { s ->
+        TodayScreen(
+            state = s,
+            wifiGuard = wifiGuard,
+            onRefresh = {},
+            onToggleSkip = { _, _ -> },
+            onOpenSchedule = {},
+            onOpenAcademicExams = {},
+            onOpenLibrary = {},
+            onOpenDorm = {},
+            onOpenFocus = {},
+            onOpenGuide = {},
+            onOpenWifi = {},
+            nowDate = fixedDate,
+            nowTime = fixedTime,
+        )
+    }
+
+    @Test fun todayLight() = snap("today_light", ThemeSetting.LIGHT, navTab = 0) { s ->
+        TodayScreen(
+            state = s,
+            wifiGuard = wifiGuard,
+            onRefresh = {},
+            onToggleSkip = { _, _ -> },
+            onOpenSchedule = {},
+            onOpenAcademicExams = {},
+            onOpenLibrary = {},
+            onOpenDorm = {},
+            onOpenFocus = {},
+            onOpenGuide = {},
+            onOpenWifi = {},
+            nowDate = fixedDate,
+            nowTime = fixedTime,
+        )
+    }
+
+    @Test fun scheduleDark() = snap("schedule_dark", ThemeSetting.DARK, navTab = 1) { s ->
+        ScheduleScreen(
+            state = s,
+            onRefresh = {},
+            onSwitchTerm = {},
+            onAddCustomCourse = { _, _, _, _, _, _, _, _ -> },
+            onSaveOverride = {},
+            onResetOverride = {},
+            onToggleSkip = { _, _ -> },
+            onSchedulePractical = { _, _, _, _, _, _, _ -> },
+            onDeleteCustomCourse = {},
+            onShareText = {},
+            onExportIcs = {},
+            nowDate = fixedDate,
+            nowTime = fixedTime,
+        )
+    }
+
+    @Test fun scheduleLight() = snap("schedule_light", ThemeSetting.LIGHT, navTab = 1) { s ->
+        ScheduleScreen(
+            state = s,
+            onRefresh = {},
+            onSwitchTerm = {},
+            onAddCustomCourse = { _, _, _, _, _, _, _, _ -> },
+            onSaveOverride = {},
+            onResetOverride = {},
+            onToggleSkip = { _, _ -> },
+            onSchedulePractical = { _, _, _, _, _, _, _ -> },
+            onDeleteCustomCourse = {},
+            onShareText = {},
+            onExportIcs = {},
+            nowDate = fixedDate,
+            nowTime = fixedTime,
+        )
+    }
+
+    @Test fun academicGradeDark() = snap("academic_grade_dark", ThemeSetting.DARK, navTab = 2) { s ->
+        AcademicScreen(
+            state = s,
+            initialTab = 0,
+            initialAllTerms = true,
+            onLoadTerm = { _, _ -> },
+            onLoadAll = {},
+            onRefreshExams = {},
+            nowMillis = fixedMillis,
+        )
+    }
+
+    @Test fun academicExamDark() = snap("academic_exam_dark", ThemeSetting.DARK, navTab = 2) { s ->
+        AcademicScreen(
+            state = s,
+            initialTab = 1,
+            initialAllTerms = true,
+            onLoadTerm = { _, _ -> },
+            onLoadAll = {},
+            onRefreshExams = {},
+            nowMillis = fixedMillis,
+        )
+    }
+
+    @Test fun campusDark() = snap("campus_dark", ThemeSetting.DARK, navTab = 3) { s ->
+        CampusHubScreen(
+            state = s,
+            wifiGuard = wifiGuard,
+            onOpenWifi = {},
+            onOpenPeriods = {},
+            onOpenLibrary = {},
+            onOpenDorm = {},
+            onOpenFocus = {},
+            onOpenGuide = {},
+            onExportIcs = {},
+            onQuickWifiAuth = {},
+            onSetTheme = {},
+            onSetStyle = {},
+            onSetBlurTier = {},
+            onSetClassRemind = {},
+            onSetTermStartOverride = {},
+            onLoadDemo = {},
+            onClearCache = {},
+            onLogout = {},
+            nowDate = fixedDate,
+        )
+    }
+
+    @Test fun campusLight() = snap("campus_light", ThemeSetting.LIGHT, navTab = 3) { s ->
+        CampusHubScreen(
+            state = s,
+            wifiGuard = wifiGuard,
+            onOpenWifi = {},
+            onOpenPeriods = {},
+            onOpenLibrary = {},
+            onOpenDorm = {},
+            onOpenFocus = {},
+            onOpenGuide = {},
+            onExportIcs = {},
+            onQuickWifiAuth = {},
+            onSetTheme = {},
+            onSetStyle = {},
+            onSetBlurTier = {},
+            onSetClassRemind = {},
+            onSetTermStartOverride = {},
+            onLoadDemo = {},
+            onClearCache = {},
+            onLogout = {},
+            nowDate = fixedDate,
+        )
+    }
+
+    @Test fun libraryDark() = snap("library_dark", ThemeSetting.DARK) {
+        LibraryScreen(
+            onBack = {},
+            initialOverview = LibraryHomeOverview(
+                hotKeywords = HautLibraryOpacClient.defaultKeywords,
+                hotBooks = HautLibraryOpacClient.demoBooks(),
+                isDemoFallback = false,
+            ),
+        )
+    }
+
+    @Test fun dormDark() = snap("dorm_dark", ThemeSetting.DARK) { s ->
+        DormUtilityScreen(
+            state = s,
+            onBack = {},
+            onAddRecord = { _, _, _ -> },
+            onRemoveRecord = {},
+            onQueryOnline = { Result.success(s.utilityRecords.last()) },
+        )
+    }
+
+    @Test fun focusDark() = snap("focus_dark", ThemeSetting.DARK) { s ->
+        FocusTimerScreen(
+            state = s,
+            onBack = {},
+            onRecordSession = { _, _ -> },
+            nowDate = fixedDate,
+        )
+    }
+
+    @Test fun guideDark() = snap("guide_dark", ThemeSetting.DARK) { s ->
+        CampusGuideScreen(
+            state = s,
+            onBack = {},
+            onCopyText = {},
+            onDialPhone = {},
+            nowDate = fixedDate,
+        )
+    }
+
     @Test fun loginDark() = snap("login_dark", ThemeSetting.DARK) {
         LoginScreen(loading = false, error = null, onLogin = { _, _ -> }, onDemoMode = {})
     }
 
-    @Test fun loginLight() = snap("login_light", ThemeSetting.LIGHT) {
-        LoginScreen(loading = false, error = null, onLogin = { _, _ -> }, onDemoMode = {})
-    }
-
-    @Test fun scheduleDark() = snap("schedule_dark", ThemeSetting.DARK, navTab = 0) { s ->
-        ScheduleScreen(
-            state = s,
-            onRefresh = {},
-            onSwitchTerm = {},
-            onAddCustomCourse = { _, _, _, _, _, _, _, _ -> },
-            onDeleteCustomCourse = {},
-            nowDate = fixedDate,
-            nowTime = fixedTime,
-        )
-    }
-
-    @Test fun scheduleLight() = snap("schedule_light", ThemeSetting.LIGHT, navTab = 0) { s ->
-        ScheduleScreen(
-            state = s,
-            onRefresh = {},
-            onSwitchTerm = {},
-            onAddCustomCourse = { _, _, _, _, _, _, _, _ -> },
-            onDeleteCustomCourse = {},
-            nowDate = fixedDate,
-            nowTime = fixedTime,
-        )
-    }
-
-    @Test fun examDark() = snap("exam_dark", ThemeSetting.DARK, navTab = 1) { s ->
-        ExamScreen(state = s, onRefresh = {}, nowMillis = fixedMillis)
-    }
-
-    @Test fun examLight() = snap("exam_light", ThemeSetting.LIGHT, navTab = 1) { s ->
-        ExamScreen(state = s, onRefresh = {}, nowMillis = fixedMillis)
-    }
-
-    @Test fun gradeDark() = snap("grade_dark", ThemeSetting.DARK, navTab = 2) { s ->
-        GradeScreen(state = s, onLoadTerm = { _, _ -> }, onLoadAll = {}, initialAllTerms = true)
-    }
-
-    @Test fun gradeLight() = snap("grade_light", ThemeSetting.LIGHT, navTab = 2) { s ->
-        GradeScreen(state = s, onLoadTerm = { _, _ -> }, onLoadAll = {}, initialAllTerms = true)
-    }
-
-    @Test fun moreDark() = snap("more_dark", ThemeSetting.DARK, navTab = 3) { s ->
-        MoreScreen(
-            state = s,
-            wifiGuard = wifiGuard,
-            onOpenWifi = {},
-            onOpenPeriods = {},
-            onQuickWifiAuth = {},
-            onSetTheme = {},
-            onSetStyle = {},
-            onSetBlurTier = {},
-            onSetClassRemind = {},
-            onSetTermStartOverride = {},
-            onLoadDemo = {},
-            onClearCache = {},
-            onLogout = {},
-        )
-    }
-
-    @Test fun moreLight() = snap("more_light", ThemeSetting.LIGHT, navTab = 3) { s ->
-        MoreScreen(
-            state = s,
-            wifiGuard = wifiGuard,
-            onOpenWifi = {},
-            onOpenPeriods = {},
-            onQuickWifiAuth = {},
-            onSetTheme = {},
-            onSetStyle = {},
-            onSetBlurTier = {},
-            onSetClassRemind = {},
-            onSetTermStartOverride = {},
-            onLoadDemo = {},
-            onClearCache = {},
-            onLogout = {},
-        )
-    }
-
     @Test fun wifiDark() = snap("wifi_dark", ThemeSetting.DARK) { s ->
-        WifiScreen(
-            state = s,
-            wifiGuard = wifiGuard,
-            batteryOptimized = true,
-            portalUrl = "http://172.16.154.130:69",
-            onBack = {},
-            onSaveConfig = { _, _, _, _, _, _, _ -> },
-            onToggleAutoAuth = { true to null },
-            onDetectGateway = { null },
-            onAuthNow = { SrunAuth.Result(true, "认证成功") },
-            onRequestIgnoreBattery = {},
-        )
-    }
-
-    @Test fun wifiLight() = snap("wifi_light", ThemeSetting.LIGHT) { s ->
         WifiScreen(
             state = s,
             wifiGuard = wifiGuard,

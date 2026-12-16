@@ -1,0 +1,91 @@
+package cn.edu.haut.hautbox
+
+import cn.edu.haut.hautbox.data.campus.HautLibraryOpacClient
+import cn.edu.haut.hautbox.data.campus.LibrarySearchField
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class HautLibraryOpacTest {
+
+    @Test
+    fun `normalizeKeyword strips book brackets and prefixes`() {
+        assertEquals("算法导论", HautLibraryOpacClient.normalizeKeyword("《算法导论》", LibrarySearchField.ALL))
+        assertEquals("9787111407010", HautLibraryOpacClient.normalizeKeyword("ISBN：9787111407010", LibrarySearchField.ISBN))
+        assertEquals("TP311.5", HautLibraryOpacClient.normalizeKeyword("索书号: TP311.5", LibrarySearchField.CALL_NO))
+    }
+
+    @Test
+    fun `buildSearchPayload sets field and operator properly`() {
+        val payload = HautLibraryOpacClient.buildSearchPayload("Kotlin", LibrarySearchField.TITLE, page = 2, pageSize = 15)
+        assertTrue(payload.contains("\"field\":\"titles\""))
+        assertTrue(payload.contains("\"operator\":\"*\""))
+        assertTrue(payload.contains("\"page\":2"))
+        assertTrue(payload.contains("\"pageSize\":15"))
+    }
+
+    @Test
+    fun `parseSearchResponse extracts catalog books and holdings`() {
+        val json = """
+            {
+              "code": 0,
+              "data": {
+                "total": 42,
+                "dataList": [
+                  {
+                    "bibId": "b-101",
+                    "title": "<mark>Kotlin</mark> 实战",
+                    "author": "Dmitry Jemerov",
+                    "publisher": "电子工业出版社",
+                    "pub_year": "2023",
+                    "callno": ["TP312KT/10"],
+                    "isbn": "9787121321234",
+                    "itemCount": 3,
+                    "circCount": 2,
+                    "holdings": "[{\"location\":\"莲花街图书馆 4F\",\"callno\":\"TP312KT/10\",\"barcode\":\"H1001\",\"stateName\":\"在馆可借\",\"state\":1}]"
+                  }
+                ]
+              }
+            }
+        """.trimIndent()
+
+        val result = HautLibraryOpacClient.parseSearchResponse(json, "Kotlin", LibrarySearchField.ALL)
+        assertEquals(42, result.totalCount)
+        assertEquals(1, result.books.size)
+        val book = result.books.first()
+        assertEquals("Kotlin 实战", book.title)
+        assertEquals("TP312KT/10", book.callNo)
+        assertEquals(2, book.availableCount)
+        assertEquals(3, book.totalCount)
+        assertEquals(1, book.inlineHoldings.size)
+        assertTrue(book.inlineHoldings.first().isAvailable)
+    }
+
+    @Test
+    fun `parseHoldingsDetail parses availability flags cleanly`() {
+        val json = """
+            {
+              "code": 0,
+              "data": {
+                "holdings": [
+                  {"locationName": "莲花街总馆 3F-B区", "callno": "O172/5", "barcode": "H2001", "stateName": "在馆可借", "state": 1},
+                  {"locationName": "嵩山路分馆 2F", "callno": "O172/5", "barcode": "H2002", "stateName": "已借出", "state": 0}
+                ]
+              }
+            }
+        """.trimIndent()
+
+        val list = HautLibraryOpacClient.parseHoldingsDetail(json)
+        assertEquals(2, list.size)
+        assertTrue(list[0].isAvailable)
+        assertFalse(list[1].isAvailable)
+    }
+
+    @Test
+    fun `demoSearch filters books accurately`() {
+        val res = HautLibraryOpacClient.demoSearch("算法")
+        assertTrue(res.books.isNotEmpty())
+        assertTrue(res.books.all { it.title.contains("算法", ignoreCase = true) || it.author.contains("算法", ignoreCase = true) })
+    }
+}
