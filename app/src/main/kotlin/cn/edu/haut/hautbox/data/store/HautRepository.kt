@@ -615,15 +615,17 @@ class HautRepository(context: Context) {
         pushWidgetSnapshot(updated, term)
     }
 
-    fun resetCourseOverride(courseId: String) {
+    fun resetCourseOverride(courseId: String): CourseOverride? {
+        val removed = courseOverrides[courseId] ?: return null
         courseOverrides = courseOverrides - courseId
         saveOverrides(courseOverrides)
-        val cur = _state.value.schedule ?: return
+        val cur = _state.value.schedule ?: return removed
         val term = _state.value.activeTerm ?: cur.term ?: TermCalendar.currentTerm()
         val rebuilt = rawSyncedCourses.map { courseOverrides[it.id]?.applyTo(it) ?: it } + customCourses
         val updated = cur.copy(courses = rebuilt)
         _state.update { it.copy(schedule = updated, overriddenCourseIds = courseOverrides.keys.toSet()) }
         pushWidgetSnapshot(updated, term)
+        return removed
     }
 
     fun toggleSkipClass(date: LocalDate, courseId: String): Boolean {
@@ -636,8 +638,17 @@ class HautRepository(context: Context) {
         return nowSkipped
     }
 
-    fun removeCustomCourse(courseId: String) {
+    fun removeCustomCourse(courseId: String): Course? {
+        val removed = customCourses.firstOrNull { it.id == courseId } ?: return null
         customCourses = customCourses.filterNot { it.id == courseId }
+        saveCustomCourses(customCourses)
+        reapplyScheduleWithCustom()
+        return removed
+    }
+
+    fun restoreCustomCourse(course: Course) {
+        if (customCourses.any { it.id == course.id }) return
+        customCourses = customCourses + course
         saveCustomCourses(customCourses)
         reapplyScheduleWithCustom()
     }
@@ -666,8 +677,17 @@ class HautRepository(context: Context) {
         _state.update { it.copy(utilityRecords = updated) }
     }
 
-    fun removeUtilityRecord(id: String) {
+    fun removeUtilityRecord(id: String): UtilityMeterRecord? {
+        val removed = _state.value.utilityRecords.firstOrNull { it.id == id } ?: return null
         val updated = _state.value.utilityRecords.filterNot { it.id == id }
+        saveUtilityRecords(updated)
+        _state.update { it.copy(utilityRecords = updated) }
+        return removed
+    }
+
+    fun restoreUtilityRecord(record: UtilityMeterRecord) {
+        if (_state.value.utilityRecords.any { it.id == record.id }) return
+        val updated = (_state.value.utilityRecords + record).sortedBy { it.timestampMillis }.takeLast(60)
         saveUtilityRecords(updated)
         _state.update { it.copy(utilityRecords = updated) }
     }

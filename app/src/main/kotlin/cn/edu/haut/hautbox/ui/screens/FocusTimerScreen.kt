@@ -24,10 +24,9 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -55,21 +54,22 @@ import cn.edu.haut.hautbox.ui.components.PickerOption
 import cn.edu.haut.hautbox.ui.components.PrimaryGradientButton
 import cn.edu.haut.hautbox.ui.components.SectionEyebrow
 import cn.edu.haut.hautbox.ui.icons.HautIcons
+import cn.edu.haut.hautbox.ui.state.FocusTimerController
 import cn.edu.haut.hautbox.ui.theme.LocalHautTokens
 import kotlinx.coroutines.delay
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
-import java.util.Locale
 
 private val FOCUS_TIME_FMT = DateTimeFormatter.ofPattern("MM-dd HH:mm")
 
 @Composable
 fun FocusTimerScreen(
     state: AppUiState,
+    timer: FocusTimerController,
     onBack: () -> Unit,
-    onRecordSession: (courseName: String, minutes: Int) -> Unit,
+    onFinishNow: () -> Unit,
     nowDate: LocalDate = LocalDate.now(),
 ) {
     val t = LocalHautTokens.current
@@ -79,36 +79,29 @@ fun FocusTimerScreen(
     }
 
     val presets = listOf(15, 25, 45, 60)
-    var durationMinutes by remember { mutableIntStateOf(25) }
-    var remainingSeconds by remember { mutableIntStateOf(25 * 60) }
-    var running by remember { mutableStateOf(false) }
+    val running = timer.isRunning
+    val durationMinutes = timer.durationMinutes
 
     val courseOptions = remember(state.schedule) {
-        listOf("自由自习") + state.schedule?.courses.orEmpty().map { it.name }.distinct()
+        listOf(FocusTimerController.FREE_STUDY) + state.schedule?.courses.orEmpty().map { it.name }.distinct()
     }
-    var selectedCourse by remember(courseOptions) { mutableStateOf(courseOptions.firstOrNull() ?: "自由自习") }
+    val selectedCourse = timer.courseName
     var showCoursePicker by remember { mutableStateOf(false) }
 
-    LaunchedEffect(running, remainingSeconds) {
-        if (running && remainingSeconds > 0) {
-            delay(1000L)
-            val next = remainingSeconds - 1
-            remainingSeconds = next
-            if (next == 0) {
-                running = false
-                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                onRecordSession(selectedCourse, durationMinutes)
-                remainingSeconds = durationMinutes * 60
-            }
+    // 仅在运行中按整秒对齐刷新本页；暂停时零开销
+    val nowMs by produceState(initialValue = timer.now(), running) {
+        value = timer.now()
+        while (timer.isRunning) {
+            val rem = timer.remainingMs(value)
+            delay((rem % 1000L).coerceIn(16L, 1000L))
+            value = timer.now()
         }
     }
 
-    val totalSeconds = (durationMinutes * 60).coerceAtLeast(1)
-    val progressTarget = ((totalSeconds - remainingSeconds).toFloat() / totalSeconds.toFloat()).coerceIn(0f, 1f)
+    val progressTarget = timer.progress(nowMs)
     val animatedProgress by animateFloatAsState(targetValue = progressTarget, label = "focusRing")
-    val mm = remainingSeconds / 60
-    val ss = remainingSeconds % 60
-    val clockText = String.format(Locale.US, "%02d:%02d", mm, ss)
+    val clockText = FocusTimerController.formatClock(timer.remainingMs(nowMs))
+    val elapsedMinutes = (timer.elapsedMs(nowMs) / FocusTimerController.MINUTE).toInt()
 
     PageTopPadding {
         Row(
@@ -179,8 +172,8 @@ fun FocusTimerScreen(
                                             CircleShape,
                                         )
                                         .clickable(enabled = !running) {
-                                            durationMinutes = mins
-                                            remainingSeconds = mins * 60
+                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            timer.setDuration(mins)
                                         }
                                         .padding(horizontal = 12.dp, vertical = 5.dp),
                                 ) {
@@ -228,7 +221,11 @@ fun FocusTimerScreen(
                             }
                             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                                 Text(
-                                    text = if (running) "专注进行中" else if (remainingSeconds < totalSeconds) "已暂停" else "准备开始",
+                                    text = when {
+                                        running -> "专注进行中 · 已 $elapsedMinutes 分钟"
+                                        timer.isActive -> "已暂停 · 已 $elapsedMinutes 分钟"
+                                        else -> "准备开始"
+                                    },
                                     fontSize = 11.5.sp,
                                     color = t.textTertiary,
                                 )
@@ -259,31 +256,27 @@ fun FocusTimerScreen(
                             GlassIconButton(
                                 icon = HautIcons.Refresh,
                                 contentDescription = "重置计时",
-                                onClick = {
-                                    running = false
-                                    remainingSeconds = durationMinutes * 60
-                                },
+                                onClick = { timer.reset() },
                                 size = 48.dp,
                             )
                             PrimaryGradientButton(
-                                label = if (running) "暂停专注" else "开始专注",
+                                label = when {
+                                    running -> "暂停专注"
+                                    timer.isActive -> "继续专注"
+                                    else -> "开始专注"
+                                },
                                 height = 48.dp,
                                 modifier = Modifier.weight(1f),
                                 onClick = {
                                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    running = !running
+                                    timer.toggle()
                                 },
                             )
                             GlassPillButton(
                                 label = "完成并记录",
                                 accent = false,
                                 showArrow = false,
-                                onClick = {
-                                    running = false
-                                    val elapsedMins = ((totalSeconds - remainingSeconds) / 60).coerceAtLeast(durationMinutes)
-                                    onRecordSession(selectedCourse, elapsedMins)
-                                    remainingSeconds = durationMinutes * 60
-                                },
+                                onClick = onFinishNow,
                             )
                         }
                     }
@@ -366,7 +359,7 @@ fun FocusTimerScreen(
                 )
             },
             onSelect = {
-                selectedCourse = it
+                timer.courseName = it
                 showCoursePicker = false
             },
             onDismiss = { showCoursePicker = false },

@@ -46,6 +46,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -113,8 +114,8 @@ fun ScheduleScreen(
     val totalWeeks = (data?.student?.totalWeeks ?: 20).coerceAtLeast(1)
     val currentWeek = (data?.student?.currentWeek ?: 1).coerceIn(1, totalWeeks)
 
-    var viewMode by remember { mutableIntStateOf(0) } // 0=周网格 / 1=周清单 / 2=课程与实践
-    var selectedWeek by remember(state.activeTerm?.key, data?.student?.currentWeek) {
+    var viewMode by rememberSaveable { mutableIntStateOf(0) } // 0=周网格 / 1=周清单 / 2=课程与实践
+    var selectedWeek by rememberSaveable(state.activeTerm?.key, data?.student?.currentWeek) {
         mutableStateOf<Int?>(null)
     }
     var weekDir by remember { mutableIntStateOf(1) }

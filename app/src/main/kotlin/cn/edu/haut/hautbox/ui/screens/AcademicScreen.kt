@@ -34,6 +34,7 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -60,6 +61,8 @@ import cn.edu.haut.hautbox.ui.theme.LocalHautTokens
 fun AcademicScreen(
     state: AppUiState,
     initialTab: Int = 0, // 0 = 成绩与 GPA / 1 = 考试安排
+    selectedTab: Int? = null,
+    onSelectTab: ((Int) -> Unit)? = null,
     initialAllTerms: Boolean = false,
     onLoadTerm: (Term, Boolean) -> Unit,
     onLoadAll: () -> Unit,
@@ -67,7 +70,9 @@ fun AcademicScreen(
     nowMillis: Long = System.currentTimeMillis(),
 ) {
     val t = LocalHautTokens.current
-    var subTab by remember(initialTab) { mutableIntStateOf(initialTab) }
+    var localTab by rememberSaveable(initialTab) { mutableIntStateOf(initialTab) }
+    val subTab = selectedTab ?: localTab
+    val setSubTab: (Int) -> Unit = onSelectTab ?: { localTab = it }
     var showSimulator by remember { mutableStateOf(false) }
 
     val allGrades = remember(state.terms, state.activeTerm, state.gradesByTerm) {
@@ -127,7 +132,7 @@ fun AcademicScreen(
             SegmentedTabBar(
                 tabs = listOf("成绩与 GPA", "考试安排"),
                 selectedIndex = subTab,
-                onSelect = { subTab = it },
+                onSelect = setSubTab,
             )
         }
         Spacer(modifier = Modifier.height(4.dp))

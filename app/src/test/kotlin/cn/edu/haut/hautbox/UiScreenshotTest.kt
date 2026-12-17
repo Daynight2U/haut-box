@@ -33,6 +33,7 @@ import cn.edu.haut.hautbox.ui.screens.LoginScreen
 import cn.edu.haut.hautbox.ui.screens.ScheduleScreen
 import cn.edu.haut.hautbox.ui.screens.TodayScreen
 import cn.edu.haut.hautbox.ui.screens.WifiScreen
+import cn.edu.haut.hautbox.ui.state.FocusTimerController
 import cn.edu.haut.hautbox.ui.theme.HautBoxTheme
 import cn.edu.haut.hautbox.ui.theme.LocalFontFamilyOverride
 import cn.edu.haut.hautbox.wifi.SrunAuth
@@ -344,8 +345,9 @@ class UiScreenshotTest {
     @Test fun focusDark() = snap("focus_dark", ThemeSetting.DARK) { s ->
         FocusTimerScreen(
             state = s,
+            timer = FocusTimerController { fixedMillis },
             onBack = {},
-            onRecordSession = { _, _ -> },
+            onFinishNow = {},
             nowDate = fixedDate,
         )
     }

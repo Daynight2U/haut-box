@@ -13,8 +13,8 @@
   <a href="LICENSE"><img alt="License" src="https://img.shields.io/badge/license-MIT-2563EB.svg"></a>
   <img alt="Platform" src="https://img.shields.io/badge/platform-Android%208.0%2B-3DDC84.svg">
   <img alt="Tech" src="https://img.shields.io/badge/Kotlin%202.1-Jetpack%20Compose-7F52FF.svg">
-  <img alt="APK Size" src="https://img.shields.io/badge/universal%20APK-1.25%20MB-059669.svg">
-  <img alt="Tests" src="https://img.shields.io/badge/unit%20%26%20UI%20tests-42%20passed-2563EB.svg">
+  <img alt="APK Size" src="https://img.shields.io/badge/universal%20APK-1.26%20MB-059669.svg">
+  <img alt="Tests" src="https://img.shields.io/badge/unit%20%26%20UI%20tests-43%20passed-2563EB.svg">
 </p>
 
 <p align="center">
@@ -27,7 +27,7 @@
 
 | 对比项 | v1.x（Flutter + Kotlin 混合） | v2.1（100% 原生 Kotlin + Compose 全功能版） |
 |---|---|---|
-| **安装包体积（全架构通用）** | 49 MB（单架构 17 MB） | **1.25 MB**（全架构通用，体积直降 **97.4%**） |
+| **安装包体积（全架构通用）** | 49 MB（单架构 17 MB） | **1.26 MB**（全架构通用，体积直降 **97.4%**） |
 | **导航与信息架构** | 传统标签页 | 极简高信息密度 **四标签浮岛（今天 · 课表 · 学业 · 校园）** |
 | **今日聚合首页** | 无 | 14 天横向日期带 + 下一节实时进度卡 + **跨教学楼换楼提醒** + 单日停课/恢复（可撤销）+ 2×2 校园 Bento 磁贴 |
 | **课表体验与编辑** | 基础网格 | **周网格 / 周清单 / 课程与实践** 三视图 + 实时红色时间指示线 + 教务课程本地覆盖编辑（重同步保留）+ **集中实践排入课表** + 文本分享与 **RFC 5545 `.ics` 日历导出** |
@@ -60,10 +60,10 @@
 git clone https://github.com/Daynight2U/haut-box.git
 cd haut-box
 
-# 运行全部 42 项单元测试与 Roborazzi 视觉回归测试
+# 运行全部 43 项单元测试与 Roborazzi 视觉回归测试
 ./gradlew testDebugUnitTest
 
-# 构建全架构通用 Release APK（R8 压缩后实测 1.25 MB）
+# 构建全架构通用 Release APK（R8 压缩后实测 1.26 MB）
 ./gradlew assembleRelease
 # 产物：app/build/outputs/apk/release/app-release.apk
 ```

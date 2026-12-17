@@ -10,6 +10,7 @@ import cn.edu.haut.hautbox.data.campus.ScheduleExporter
 import cn.edu.haut.hautbox.data.demo.DemoData
 import cn.edu.haut.hautbox.data.model.Course
 import cn.edu.haut.hautbox.data.model.GradeSummary
+import cn.edu.haut.hautbox.ui.state.FocusTimerController
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -104,5 +105,41 @@ class GpaAndScheduleExtrasTest {
         assertEquals(7, stats.last7Days.size)
         assertEquals("今天", stats.last7Days.last().first)
         assertEquals(70, stats.last7Days.last().second)
+    }
+
+    @Test
+    fun `focusTimerController tracks wall clock and real elapsed finish`() {
+        var now = 1_000_000L
+        val timer = FocusTimerController { now }
+        timer.setDuration(25)
+        timer.courseName = "数据结构与算法"
+
+        assertFalse(timer.isRunning)
+        assertFalse(timer.isActive)
+        assertEquals("25:00", FocusTimerController.formatClock(timer.remainingMs()))
+
+        // 启动后推进 7 分 10 秒 -> 剩余 17:50，真实经过 7 分钟
+        timer.start()
+        assertTrue(timer.isRunning)
+        now += 7 * 60_000L + 10_000L
+        assertEquals("17:50", FocusTimerController.formatClock(timer.remainingMs()))
+
+        // 暂停再恢复后保持进度不丢
+        timer.pause()
+        assertFalse(timer.isRunning)
+        assertTrue(timer.isActive)
+        now += 120_000L
+        assertEquals("17:50", FocusTimerController.formatClock(timer.remainingMs()))
+
+        timer.start()
+        now += 60_000L // 共计真实专注 8 分 10 秒
+        assertEquals(8, timer.finish())
+        assertFalse(timer.isActive)
+        assertEquals("25:00", FocusTimerController.formatClock(timer.remainingMs()))
+
+        // 不满 1 分钟不计入统计，防止误触刷时长
+        timer.start()
+        now += 45_000L
+        assertNull(timer.finish())
     }
 }

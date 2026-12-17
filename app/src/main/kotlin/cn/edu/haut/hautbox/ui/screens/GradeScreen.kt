@@ -32,6 +32,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -75,11 +76,12 @@ fun GradeScreen(
     val t = LocalHautTokens.current
     val options = remember(state.terms, state.activeTerm, state.schedule) { state.gradeTermOptions() }
 
-    var pickedManual by remember { mutableStateOf(initialAllTerms) }
-    var selectedTerm by remember(state.activeTerm?.key, initialAllTerms) {
-        mutableStateOf(if (initialAllTerms) null else state.activeTerm ?: options.firstOrNull())
+    var pickedManual by rememberSaveable { mutableStateOf(initialAllTerms) }
+    var selectedTermKey by rememberSaveable(state.activeTerm?.key, initialAllTerms) {
+        mutableStateOf(if (initialAllTerms) null else (state.activeTerm ?: options.firstOrNull())?.key)
     }
-    var filterMode by remember { mutableIntStateOf(0) } // 0 全部 / 1 必修 / 2 选修
+    val selectedTerm = options.firstOrNull { it.key == selectedTermKey }
+    var filterMode by rememberSaveable { mutableIntStateOf(0) } // 0 全部 / 1 必修 / 2 选修
     var showTermPicker by remember { mutableStateOf(false) }
     var detailItem by remember { mutableStateOf<GradeItem?>(null) }
 
@@ -282,7 +284,7 @@ fun GradeScreen(
             },
             onSelect = { picked ->
                 pickedManual = true
-                selectedTerm = picked
+                selectedTermKey = picked?.key
                 showTermPicker = false
                 if (picked == null) onLoadAll() else onLoadTerm(picked, false)
             },

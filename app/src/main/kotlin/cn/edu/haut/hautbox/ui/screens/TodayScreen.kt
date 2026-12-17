@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -30,8 +31,9 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -87,7 +89,9 @@ fun TodayScreen(
 ) {
     val t = LocalHautTokens.current
     val haptic = LocalHapticFeedback.current
-    var selectedDate by remember(nowDate) { mutableStateOf(nowDate) }
+    var selectedDateEpoch by rememberSaveable(nowDate) { mutableLongStateOf(nowDate.toEpochDay()) }
+    val selectedDate = LocalDate.ofEpochDay(selectedDateEpoch)
+    val dateRibbonState = rememberLazyListState()
 
     val term = state.activeTerm ?: TermCalendar.currentTerm(nowDate)
     val dateWindow = remember(nowDate) { (-3L..10L).map { nowDate.plusDays(it) } }
@@ -161,7 +165,7 @@ fun TodayScreen(
                 Surface(
                     onClick = {
                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        selectedDate = nowDate
+                        selectedDateEpoch = nowDate.toEpochDay()
                     },
                     shape = CircleShape,
                     color = t.primary.copy(alpha = 0.16f),
@@ -186,6 +190,7 @@ fun TodayScreen(
 
         // 14 天横向滑动日期条
         LazyRow(
+            state = dateRibbonState,
             modifier = Modifier.fillMaxWidth(),
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -212,7 +217,7 @@ fun TodayScreen(
                         .border(0.7.dp, if (isSelected) t.primary else t.border, shape)
                         .clickable {
                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            selectedDate = d
+                            selectedDateEpoch = d.toEpochDay()
                         }
                         .padding(vertical = 8.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,

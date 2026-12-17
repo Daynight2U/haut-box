@@ -17,24 +17,43 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Snackbar
 import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.SnackbarResult
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -42,7 +61,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import cn.edu.haut.hautbox.data.campus.ScheduleExporter
@@ -64,12 +86,16 @@ import cn.edu.haut.hautbox.ui.screens.PeriodEditorScreen
 import cn.edu.haut.hautbox.ui.screens.ScheduleScreen
 import cn.edu.haut.hautbox.ui.screens.TodayScreen
 import cn.edu.haut.hautbox.ui.screens.WifiScreen
+import cn.edu.haut.hautbox.ui.state.FocusTimerController
 import cn.edu.haut.hautbox.ui.theme.HautBoxTheme
 import cn.edu.haut.hautbox.ui.theme.LocalHautTokens
 import cn.edu.haut.hautbox.wifi.WifiAuthService
 import cn.edu.haut.hautbox.wifi.WifiGuardState
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.io.File
+import java.time.LocalDateTime
+import java.time.ZoneId
 
 private enum class SubRoute {
     NONE,
@@ -163,8 +189,26 @@ fun HautMainShell(
     val scope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
     var tabIndex by rememberSaveable { mutableIntStateOf(0) }
-    var academicInitialTab by rememberSaveable { mutableIntStateOf(0) }
-    var subRoute by remember { mutableStateOf(SubRoute.NONE) }
+    var academicTab by rememberSaveable { mutableIntStateOf(0) }
+    var subRouteOrd by rememberSaveable { mutableIntStateOf(SubRoute.NONE.ordinal) }
+    val subRoute = SubRoute.entries.getOrElse(subRouteOrd) { SubRoute.NONE }
+    fun setSubRoute(r: SubRoute) { subRouteOrd = r.ordinal }
+
+    // 实时分钟级时钟：对准下一分钟整点刷新，零空转开销，驱动倒计时与课表时间线
+    val nowDateTime by produceState(initialValue = LocalDateTime.now()) {
+        while (true) {
+            val now = LocalDateTime.now()
+            value = now
+            val waitMs = ((60 - now.second) * 1000L - now.nano / 1_000_000L).coerceIn(500L, 60_500L)
+            delay(waitMs)
+        }
+    }
+    val nowMillis = remember(nowDateTime) {
+        nowDateTime.atZone(ZoneId.systemDefault()).toInstant().toEpochMilli()
+    }
+
+    // 跨页面共享专注计时器，倒计时结束自动入库（不因切换页面中断）
+    val focusTimer = remember { FocusTimerController() }
 
     val navItems = remember {
         listOf(
@@ -176,13 +220,38 @@ fun HautMainShell(
     }
 
     BackHandler(enabled = subRoute != SubRoute.NONE) {
-        subRoute = SubRoute.NONE
+        setSubRoute(SubRoute.NONE)
     }
 
     fun showMessage(msg: String) {
         scope.launch {
             snackbarHostState.currentSnackbarData?.dismiss()
             snackbarHostState.showSnackbar(msg, duration = SnackbarDuration.Short)
+        }
+    }
+
+    fun showUndoMessage(msg: String, onUndo: () -> Unit) {
+        scope.launch {
+            snackbarHostState.currentSnackbarData?.dismiss()
+            val res = snackbarHostState.showSnackbar(
+                message = msg,
+                actionLabel = "撤销",
+                duration = SnackbarDuration.Short,
+            )
+            if (res == SnackbarResult.ActionPerformed) onUndo()
+        }
+    }
+
+    LaunchedEffect(focusTimer.endAtMillis) {
+        val endAt = focusTimer.endAtMillis ?: return@LaunchedEffect
+        val waitMs = (endAt - focusTimer.now()).coerceAtLeast(0L)
+        if (waitMs > 0L) delay(waitMs)
+        if (focusTimer.isFinished()) {
+            val course = focusTimer.courseName
+            val mins = focusTimer.durationMinutes
+            focusTimer.reset()
+            repo.recordFocusSession(course, mins)
+            showMessage("专注完成！已记录「$course」+$mins 分钟")
         }
     }
 
@@ -240,215 +309,264 @@ fun HautMainShell(
     AuroraBackdrop {
         val t = LocalHautTokens.current
         Box(modifier = Modifier.fillMaxSize()) {
-            when (subRoute) {
-                SubRoute.WIFI -> WifiScreen(
-                    state = state,
-                    wifiGuard = wifiGuard,
-                    batteryOptimized = repo.isBatteryOptimized(),
-                    portalUrl = repo.getPortalUrl(),
-                    onBack = { subRoute = SubRoute.NONE },
-                    onSaveConfig = { ssid, u, p, h, port, acId, autoDiscover ->
-                        repo.updateWifiConfig(ssid, u, p, h, port, acId, autoDiscover)
-                    },
-                    onToggleAutoAuth = { on ->
-                        if (on) onRequestNotificationPermission()
-                        repo.setWifiAutoAuth(on)
-                    },
-                    onDetectGateway = { repo.detectWifiGateway() },
-                    onAuthNow = { repo.authWifiNow() },
-                    onRequestIgnoreBattery = onOpenBatterySettings,
-                )
+            AnimatedContent(
+                targetState = subRoute,
+                transitionSpec = {
+                    val enteringSub = targetState != SubRoute.NONE
+                    if (enteringSub) {
+                        (slideInHorizontally(tween(240)) { it / 4 } + fadeIn(tween(200))) togetherWith
+                            fadeOut(tween(150))
+                    } else {
+                        fadeIn(tween(180)) togetherWith
+                            (slideOutHorizontally(tween(220)) { it / 4 } + fadeOut(tween(160)))
+                    }
+                },
+                label = "subRouteTransition",
+            ) { route ->
+                when (route) {
+                    SubRoute.WIFI -> WifiScreen(
+                        state = state,
+                        wifiGuard = wifiGuard,
+                        batteryOptimized = repo.isBatteryOptimized(),
+                        portalUrl = repo.getPortalUrl(),
+                        onBack = { setSubRoute(SubRoute.NONE) },
+                        onSaveConfig = { ssid, u, p, h, port, acId, autoDiscover ->
+                            repo.updateWifiConfig(ssid, u, p, h, port, acId, autoDiscover)
+                        },
+                        onToggleAutoAuth = { on ->
+                            if (on) onRequestNotificationPermission()
+                            repo.setWifiAutoAuth(on)
+                        },
+                        onDetectGateway = { repo.detectWifiGateway() },
+                        onAuthNow = { repo.authWifiNow() },
+                        onRequestIgnoreBattery = onOpenBatterySettings,
+                    )
 
-                SubRoute.PERIODS -> PeriodEditorScreen(
-                    periods = state.periods,
-                    onBack = { subRoute = SubRoute.NONE },
-                    onUpdatePeriod = { idx, s, e -> repo.setPeriod(idx, s, e) },
-                    onReset = {
-                        repo.resetPeriods()
-                        showMessage("已恢复默认作息时间")
-                    },
-                )
+                    SubRoute.PERIODS -> PeriodEditorScreen(
+                        periods = state.periods,
+                        onBack = { setSubRoute(SubRoute.NONE) },
+                        onUpdatePeriod = { idx, s, e -> repo.setPeriod(idx, s, e) },
+                        onReset = {
+                            repo.resetPeriods()
+                            showMessage("已恢复默认作息时间")
+                        },
+                    )
 
-                SubRoute.LIBRARY -> LibraryScreen(
-                    onBack = { subRoute = SubRoute.NONE },
-                )
+                    SubRoute.LIBRARY -> LibraryScreen(
+                        onBack = { setSubRoute(SubRoute.NONE) },
+                    )
 
-                SubRoute.DORM -> DormUtilityScreen(
-                    state = state,
-                    onBack = { subRoute = SubRoute.NONE },
-                    onAddRecord = { room, elec, water ->
-                        repo.addUtilityRecord(room, elec, water)
-                        showMessage("已记录 $room 当前电量 $elec kWh")
-                    },
-                    onRemoveRecord = { id ->
-                        repo.removeUtilityRecord(id)
-                        showMessage("已删除水电记录")
-                    },
-                    onQueryOnline = { account -> repo.queryUtilityOnline(account) },
-                )
+                    SubRoute.DORM -> DormUtilityScreen(
+                        state = state,
+                        onBack = { setSubRoute(SubRoute.NONE) },
+                        onAddRecord = { room, elec, water ->
+                            repo.addUtilityRecord(room, elec, water)
+                            showMessage("已记录 $room 当前电量 $elec kWh")
+                        },
+                        onRemoveRecord = { id ->
+                            val removed = repo.removeUtilityRecord(id)
+                            if (removed != null) {
+                                showUndoMessage("已删除「${removed.roomName} · ${removed.electricKwh} kWh」") {
+                                    repo.restoreUtilityRecord(removed)
+                                }
+                            }
+                        },
+                        onQueryOnline = { account -> repo.queryUtilityOnline(account) },
+                    )
 
-                SubRoute.FOCUS -> FocusTimerScreen(
-                    state = state,
-                    onBack = { subRoute = SubRoute.NONE },
-                    onRecordSession = { course, mins ->
-                        repo.recordFocusSession(course, mins)
-                        showMessage("已记录专注「$course」+$mins 分钟")
-                    },
-                )
+                    SubRoute.FOCUS -> FocusTimerScreen(
+                        state = state,
+                        timer = focusTimer,
+                        onBack = { setSubRoute(SubRoute.NONE) },
+                        onFinishNow = {
+                            val course = focusTimer.courseName
+                            val mins = focusTimer.finish()
+                            if (mins != null) {
+                                repo.recordFocusSession(course, mins)
+                                showMessage("已记录专注「$course」+$mins 分钟")
+                            } else {
+                                showMessage("未满 1 分钟，本轮计时已重置")
+                            }
+                        },
+                        nowDate = nowDateTime.toLocalDate(),
+                    )
 
-                SubRoute.GUIDE -> CampusGuideScreen(
-                    state = state,
-                    onBack = { subRoute = SubRoute.NONE },
-                    onCopyText = ::copyToClipboard,
-                    onDialPhone = ::dialPhone,
-                )
+                    SubRoute.GUIDE -> CampusGuideScreen(
+                        state = state,
+                        onBack = { setSubRoute(SubRoute.NONE) },
+                        onCopyText = ::copyToClipboard,
+                        onDialPhone = ::dialPhone,
+                        nowDate = nowDateTime.toLocalDate(),
+                    )
 
-                SubRoute.NONE -> {
-                    Box(modifier = Modifier.fillMaxSize()) {
-                        Crossfade(targetState = tabIndex, label = "mainTabs") { idx ->
-                            when (idx) {
-                                0 -> TodayScreen(
-                                    state = state,
-                                    wifiGuard = wifiGuard,
-                                    onRefresh = { scope.launch { repo.refreshAll(force = true) } },
-                                    onToggleSkip = { date, course ->
-                                        val nowSkipped = repo.toggleSkipClass(date, course.id)
-                                        scope.launch {
-                                            snackbarHostState.currentSnackbarData?.dismiss()
-                                            val msg = if (nowSkipped) "已标记今日停课 · ${course.name}" else "已恢复上课 · ${course.name}"
-                                            val res = snackbarHostState.showSnackbar(
-                                                message = msg,
-                                                actionLabel = if (nowSkipped) "撤销" else null,
-                                                duration = SnackbarDuration.Short,
-                                            )
-                                            if (res == SnackbarResult.ActionPerformed) {
-                                                repo.toggleSkipClass(date, course.id)
+                    SubRoute.NONE -> {
+                        Box(modifier = Modifier.fillMaxSize()) {
+                            Crossfade(targetState = tabIndex, label = "mainTabs") { idx ->
+                                when (idx) {
+                                    0 -> TodayScreen(
+                                        state = state,
+                                        wifiGuard = wifiGuard,
+                                        onRefresh = { scope.launch { repo.refreshAll(force = true) } },
+                                        onToggleSkip = { date, course ->
+                                            val nowSkipped = repo.toggleSkipClass(date, course.id)
+                                            if (nowSkipped) {
+                                                showUndoMessage("已标记今日停课 · ${course.name}") {
+                                                    repo.toggleSkipClass(date, course.id)
+                                                }
+                                            } else {
+                                                showMessage("已恢复上课 · ${course.name}")
                                             }
-                                        }
-                                    },
-                                    onOpenSchedule = { tabIndex = 1 },
-                                    onOpenAcademicExams = {
-                                        academicInitialTab = 1
-                                        tabIndex = 2
-                                    },
-                                    onOpenLibrary = { subRoute = SubRoute.LIBRARY },
-                                    onOpenDorm = { subRoute = SubRoute.DORM },
-                                    onOpenFocus = { subRoute = SubRoute.FOCUS },
-                                    onOpenGuide = { subRoute = SubRoute.GUIDE },
-                                    onOpenWifi = { subRoute = SubRoute.WIFI },
-                                )
+                                        },
+                                        onOpenSchedule = { tabIndex = 1 },
+                                        onOpenAcademicExams = {
+                                            academicTab = 1
+                                            tabIndex = 2
+                                        },
+                                        onOpenLibrary = { setSubRoute(SubRoute.LIBRARY) },
+                                        onOpenDorm = { setSubRoute(SubRoute.DORM) },
+                                        onOpenFocus = { setSubRoute(SubRoute.FOCUS) },
+                                        onOpenGuide = { setSubRoute(SubRoute.GUIDE) },
+                                        onOpenWifi = { setSubRoute(SubRoute.WIFI) },
+                                        nowDate = nowDateTime.toLocalDate(),
+                                        nowTime = nowDateTime.toLocalTime(),
+                                    )
 
-                                1 -> ScheduleScreen(
-                                    state = state,
-                                    onRefresh = { scope.launch { repo.refreshAll(force = true) } },
-                                    onSwitchTerm = { term -> scope.launch { repo.switchTerm(term) } },
-                                    onAddCustomCourse = { n, r, tc, d, s, e, w, rw ->
-                                        repo.addCustomCourse(n, r, tc, d, s, e, w, rw)
-                                        showMessage("已添加到课表")
-                                    },
-                                    onSaveOverride = { ov ->
-                                        repo.saveCourseOverride(ov)
-                                        showMessage("已保存本地修改（重新同步保留）")
-                                    },
-                                    onResetOverride = { id ->
-                                        repo.resetCourseOverride(id)
-                                        showMessage("已还原教务原课程")
-                                    },
-                                    onToggleSkip = { date, course ->
-                                        val nowSkipped = repo.toggleSkipClass(date, course.id)
-                                        scope.launch {
-                                            snackbarHostState.currentSnackbarData?.dismiss()
-                                            val msg = if (nowSkipped) "已标记今日停课 · ${course.name}" else "已恢复上课 · ${course.name}"
-                                            val res = snackbarHostState.showSnackbar(
-                                                message = msg,
-                                                actionLabel = if (nowSkipped) "撤销" else null,
-                                                duration = SnackbarDuration.Short,
-                                            )
-                                            if (res == SnackbarResult.ActionPerformed) {
-                                                repo.toggleSkipClass(date, course.id)
+                                    1 -> ScheduleScreen(
+                                        state = state,
+                                        onRefresh = { scope.launch { repo.refreshAll(force = true) } },
+                                        onSwitchTerm = { term -> scope.launch { repo.switchTerm(term) } },
+                                        onAddCustomCourse = { n, r, tc, d, s, e, w, rw ->
+                                            repo.addCustomCourse(n, r, tc, d, s, e, w, rw)
+                                            showMessage("已添加到课表")
+                                        },
+                                        onSaveOverride = { ov ->
+                                            repo.saveCourseOverride(ov)
+                                            showMessage("已保存本地修改（重新同步保留）")
+                                        },
+                                        onResetOverride = { id ->
+                                            val prev = repo.resetCourseOverride(id)
+                                            if (prev != null) {
+                                                showUndoMessage("已还原教务原课程 · ${prev.name}") {
+                                                    repo.saveCourseOverride(prev)
+                                                }
                                             }
-                                        }
-                                    },
-                                    onSchedulePractical = { practical, day, s, e, room, weeks, raw ->
-                                        repo.schedulePracticalCourse(practical, day, s, e, room, weeks, raw)
-                                        showMessage("已将「${practical.name}」排入课表")
-                                    },
-                                    onDeleteCustomCourse = { id ->
-                                        repo.removeCustomCourse(id)
-                                        showMessage("已删除自定义课程")
-                                    },
-                                    onShareText = { week ->
-                                        val data = state.schedule
-                                        if (data != null) {
-                                            shareText(ScheduleExporter.buildTextSummary(data, week))
-                                        } else {
-                                            showMessage("当前暂无课表数据")
-                                        }
-                                    },
-                                    onExportIcs = { exportIcs(state) },
-                                )
-
-                                2 -> AcademicScreen(
-                                    state = state,
-                                    initialTab = academicInitialTab,
-                                    onLoadTerm = { term, force ->
-                                        scope.launch { repo.loadGrades(term, force = force) }
-                                    },
-                                    onLoadAll = { scope.launch { repo.loadAllGrades() } },
-                                    onRefreshExams = { scope.launch { repo.refreshAll(force = true) } },
-                                )
-
-                                else -> CampusHubScreen(
-                                    state = state,
-                                    wifiGuard = wifiGuard,
-                                    onOpenWifi = { subRoute = SubRoute.WIFI },
-                                    onOpenPeriods = { subRoute = SubRoute.PERIODS },
-                                    onOpenLibrary = { subRoute = SubRoute.LIBRARY },
-                                    onOpenDorm = { subRoute = SubRoute.DORM },
-                                    onOpenFocus = { subRoute = SubRoute.FOCUS },
-                                    onOpenGuide = { subRoute = SubRoute.GUIDE },
-                                    onExportIcs = { exportIcs(state) },
-                                    onQuickWifiAuth = {
-                                        if (state.wifiUser.isBlank() || state.wifiPass.isBlank()) {
-                                            subRoute = SubRoute.WIFI
-                                        } else {
-                                            scope.launch {
-                                                val r = repo.authWifiNow()
-                                                showMessage(r.message)
+                                        },
+                                        onToggleSkip = { date, course ->
+                                            val nowSkipped = repo.toggleSkipClass(date, course.id)
+                                            if (nowSkipped) {
+                                                showUndoMessage("已标记今日停课 · ${course.name}") {
+                                                    repo.toggleSkipClass(date, course.id)
+                                                }
+                                            } else {
+                                                showMessage("已恢复上课 · ${course.name}")
                                             }
-                                        }
-                                    },
-                                    onSetTheme = { repo.setThemeSetting(it) },
-                                    onSetStyle = { repo.setVisualStyle(it) },
-                                    onSetBlurTier = { repo.setBlurTier(it) },
-                                    onSetClassRemind = { on ->
-                                        if (on) onRequestNotificationPermission()
-                                        repo.setClassRemind(on)
-                                    },
-                                    onSetTermStartOverride = { repo.setTermStartOverride(it) },
-                                    onLoadDemo = {
-                                        repo.enterDemoMode()
-                                        tabIndex = 0
-                                        showMessage("已载入演示数据")
-                                    },
-                                    onClearCache = {
-                                        repo.clearCache()
-                                        showMessage("本地报文缓存已清除")
-                                    },
-                                    onLogout = { repo.logout() },
+                                        },
+                                        onSchedulePractical = { practical, day, s, e, room, weeks, raw ->
+                                            repo.schedulePracticalCourse(practical, day, s, e, room, weeks, raw)
+                                            showMessage("已将「${practical.name}」排入课表")
+                                        },
+                                        onDeleteCustomCourse = { id ->
+                                            val removed = repo.removeCustomCourse(id)
+                                            if (removed != null) {
+                                                showUndoMessage("已删除「${removed.name}」") {
+                                                    repo.restoreCustomCourse(removed)
+                                                }
+                                            }
+                                        },
+                                        onShareText = { week ->
+                                            val data = state.schedule
+                                            if (data != null) {
+                                                shareText(ScheduleExporter.buildTextSummary(data, week))
+                                            } else {
+                                                showMessage("当前暂无课表数据")
+                                            }
+                                        },
+                                        onExportIcs = { exportIcs(state) },
+                                        nowDate = nowDateTime.toLocalDate(),
+                                        nowTime = nowDateTime.toLocalTime(),
+                                    )
+
+                                    2 -> AcademicScreen(
+                                        state = state,
+                                        selectedTab = academicTab,
+                                        onSelectTab = { academicTab = it },
+                                        onLoadTerm = { term, force ->
+                                            scope.launch { repo.loadGrades(term, force = force) }
+                                        },
+                                        onLoadAll = { scope.launch { repo.loadAllGrades() } },
+                                        onRefreshExams = { scope.launch { repo.refreshAll(force = true) } },
+                                        nowMillis = nowMillis,
+                                    )
+
+                                    else -> CampusHubScreen(
+                                        state = state,
+                                        wifiGuard = wifiGuard,
+                                        onOpenWifi = { setSubRoute(SubRoute.WIFI) },
+                                        onOpenPeriods = { setSubRoute(SubRoute.PERIODS) },
+                                        onOpenLibrary = { setSubRoute(SubRoute.LIBRARY) },
+                                        onOpenDorm = { setSubRoute(SubRoute.DORM) },
+                                        onOpenFocus = { setSubRoute(SubRoute.FOCUS) },
+                                        onOpenGuide = { setSubRoute(SubRoute.GUIDE) },
+                                        onExportIcs = { exportIcs(state) },
+                                        onQuickWifiAuth = {
+                                            if (state.wifiUser.isBlank() || state.wifiPass.isBlank()) {
+                                                setSubRoute(SubRoute.WIFI)
+                                            } else {
+                                                scope.launch {
+                                                    val r = repo.authWifiNow()
+                                                    showMessage(r.message)
+                                                }
+                                            }
+                                        },
+                                        onSetTheme = { repo.setThemeSetting(it) },
+                                        onSetStyle = { repo.setVisualStyle(it) },
+                                        onSetBlurTier = { repo.setBlurTier(it) },
+                                        onSetClassRemind = { on ->
+                                            if (on) onRequestNotificationPermission()
+                                            repo.setClassRemind(on)
+                                        },
+                                        onSetTermStartOverride = { repo.setTermStartOverride(it) },
+                                        onLoadDemo = {
+                                            repo.enterDemoMode()
+                                            tabIndex = 0
+                                            showMessage("已载入演示数据")
+                                        },
+                                        onClearCache = {
+                                            repo.clearCache()
+                                            showMessage("本地报文缓存已清除")
+                                        },
+                                        onLogout = { repo.logout() },
+                                        nowDate = nowDateTime.toLocalDate(),
+                                    )
+                                }
+                            }
+
+                            // 专注进行中的悬浮回归胶囊（仅当已开启计时且当前不在专注页时出现）
+                            AnimatedVisibility(
+                                visible = focusTimer.isActive,
+                                enter = slideInVertically { it } + fadeIn(),
+                                exit = slideOutVertically { it } + fadeOut(),
+                                modifier = Modifier
+                                    .align(Alignment.BottomCenter)
+                                    .navigationBarsPadding()
+                                    .padding(bottom = 86.dp),
+                            ) {
+                                ActiveFocusFloatingPill(
+                                    timer = focusTimer,
+                                    onClick = { setSubRoute(SubRoute.FOCUS) },
                                 )
                             }
-                        }
 
-                        FloatingGlassNavBar(
-                            selectedIndex = tabIndex,
-                            items = navItems,
-                            onSelect = {
-                                if (it == 2 && tabIndex != 2) academicInitialTab = 0
-                                tabIndex = it
-                            },
-                            modifier = Modifier.align(Alignment.BottomCenter),
-                        )
+                            FloatingGlassNavBar(
+                                selectedIndex = tabIndex,
+                                items = navItems,
+                                onSelect = {
+                                    if (it == 2 && tabIndex != 2) academicTab = 0
+                                    tabIndex = it
+                                },
+                                modifier = Modifier.align(Alignment.BottomCenter),
+                            )
+                        }
                     }
                 }
             }
@@ -459,7 +577,11 @@ fun HautMainShell(
                     .align(Alignment.BottomCenter)
                     .navigationBarsPadding()
                     .padding(
-                        bottom = if (subRoute == SubRoute.NONE) 90.dp else 20.dp,
+                        bottom = when {
+                            subRoute != SubRoute.NONE -> 20.dp
+                            focusTimer.isActive -> 132.dp
+                            else -> 90.dp
+                        },
                         start = 18.dp,
                         end = 18.dp,
                     ),
@@ -472,6 +594,53 @@ fun HautMainShell(
                     actionColor = t.primary,
                 )
             }
+        }
+    }
+}
+
+@Composable
+private fun ActiveFocusFloatingPill(
+    timer: FocusTimerController,
+    onClick: () -> Unit,
+) {
+    val t = LocalHautTokens.current
+    val nowMs by produceState(initialValue = timer.now(), timer.isRunning) {
+        value = timer.now()
+        while (timer.isRunning) {
+            val rem = timer.remainingMs(value)
+            delay((rem % 1000L).coerceIn(16L, 1000L))
+            value = timer.now()
+        }
+    }
+    val clock = FocusTimerController.formatClock(timer.remainingMs(nowMs))
+    val statusPrefix = if (timer.isRunning) "专注中" else "已暂停"
+
+    Surface(
+        onClick = onClick,
+        shape = CircleShape,
+        color = t.panelStrong,
+        border = BorderStroke(0.9.dp, t.primary.copy(alpha = 0.45f)),
+        shadowElevation = 10.dp,
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(7.dp),
+        ) {
+            Icon(
+                imageVector = HautIcons.Timer,
+                contentDescription = null,
+                tint = t.primary,
+                modifier = Modifier.size(15.dp),
+            )
+            Text(
+                text = "$statusPrefix $clock · ${timer.courseName}",
+                fontSize = 12.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = t.textPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
         }
     }
 }
