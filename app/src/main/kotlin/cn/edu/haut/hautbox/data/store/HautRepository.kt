@@ -24,6 +24,7 @@ import cn.edu.haut.hautbox.data.campus.DeadlineItem
 import cn.edu.haut.hautbox.data.campus.DeadlineStore
 import cn.edu.haut.hautbox.data.campus.FocusAnalyzer
 import cn.edu.haut.hautbox.data.campus.FocusSession
+import cn.edu.haut.hautbox.data.campus.GradeAnalytics
 import cn.edu.haut.hautbox.data.campus.LocalBackupManager
 import cn.edu.haut.hautbox.data.campus.PeerSchedule
 import cn.edu.haut.hautbox.data.campus.PeerScheduleMatcher
@@ -167,6 +168,8 @@ data class AppUiState(
     val librarySearchHistory: List<String> = emptyList(),
     val savedBooks: List<CatalogBook> = emptyList(),
     val peerSchedule: PeerSchedule? = null,
+    val graduationTargetCredits: Double = 160.0,
+    val newlyPublishedGradeKeys: Set<String> = emptySet(),
     val webdavUrl: String = "",
     val webdavUser: String = "",
     val webdavPass: String = "",
@@ -256,6 +259,7 @@ class HautRepository(context: Context) {
         val savedPeer = prefs.getString("peerScheduleJson", null)?.let {
             PeerScheduleMatcher.parseCompactJson(it).getOrNull()
         }
+        val gradTarget = prefs.getFloat("graduationTargetCredits", 160f).toDouble().coerceIn(80.0, 260.0)
         val webdavUrl = prefs.getString("webdavUrl", "").orEmpty()
         val webdavUser = prefs.getString("webdavUser", "").orEmpty()
         val webdavPass = secure.getString("webdav_pass").orEmpty()
@@ -290,6 +294,7 @@ class HautRepository(context: Context) {
                 librarySearchHistory = libHistory,
                 savedBooks = savedBooks,
                 peerSchedule = savedPeer,
+                graduationTargetCredits = gradTarget,
                 webdavUrl = webdavUrl,
                 webdavUser = webdavUser,
                 webdavPass = webdavPass,
@@ -566,13 +571,19 @@ class HautRepository(context: Context) {
         }
 
         if (!quiet) _state.update { it.copy(gradeLoading = true) }
+        val prevGrades = _state.value.gradesByTerm[term.key].orEmpty()
         try {
             val res = withContext(Dispatchers.IO) {
                 api.fetchGrades(xnm = term.xnm, xqm = term.xqm)
             }
             val now = System.currentTimeMillis()
+            val newlyPublished = GradeAnalytics.findNewlyPublished(prevGrades, res.data)
             cache.put("grade", term.key, res.raw, now)
             applyGrades(term, res.data, now)
+            if (newlyPublished.isNotEmpty()) {
+                val newKeys = newlyPublished.map { GradeAnalytics.stableKey(it) }.toSet()
+                _state.update { it.copy(newlyPublishedGradeKeys = it.newlyPublishedGradeKeys + newKeys) }
+            }
             maybeNotifyNewGrades(term, res.data)
         } catch (e: ZfException) {
             val fallback = cache.get("grade", term.key)
@@ -901,6 +912,12 @@ class HautRepository(context: Context) {
     fun setDynamicColor(enabled: Boolean) {
         prefs.edit().putBoolean("dynamicColor", enabled).apply()
         _state.update { it.copy(dynamicColor = enabled) }
+    }
+
+    fun setGraduationTargetCredits(target: Double) {
+        val clamped = target.coerceIn(80.0, 260.0)
+        prefs.edit().putFloat("graduationTargetCredits", clamped.toFloat()).apply()
+        _state.update { it.copy(graduationTargetCredits = clamped) }
     }
 
     private fun pushCampusWidgetExtras() {

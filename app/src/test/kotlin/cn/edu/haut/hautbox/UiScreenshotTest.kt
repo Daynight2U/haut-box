@@ -13,6 +13,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import cn.edu.haut.hautbox.data.campus.DeadlineStore
 import cn.edu.haut.hautbox.data.campus.FocusSession
+import cn.edu.haut.hautbox.data.campus.GradeAnalytics
 import cn.edu.haut.hautbox.data.campus.HautLibraryOpacClient
 import cn.edu.haut.hautbox.data.campus.LibraryHomeOverview
 import cn.edu.haut.hautbox.data.campus.PeerScheduleMatcher
@@ -135,6 +136,7 @@ class UiScreenshotTest {
             focusSessions = demoFocus,
             deadlines = DeadlineStore.demoDeadlines(nowMs),
             peerSchedule = PeerScheduleMatcher.demoPeerSchedule(),
+            newlyPublishedGradeKeys = gradesMap[term.key].orEmpty().take(1).map { GradeAnalytics.stableKey(it) }.toSet(),
             librarySearchHistory = listOf("数据结构", "操作系统", "算法导论"),
             savedBooks = HautLibraryOpacClient.demoBooks().take(1),
             wifiSsid = "STU_HAUT",

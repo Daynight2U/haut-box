@@ -334,4 +334,22 @@ class GpaAndScheduleExtrasTest {
         assertTrue(info.mirroredApkUrl(ghproxy)!!.startsWith("https://gh-proxy.com/https://github.com/"))
         assertTrue(info.mirroredApkUrl(direct)!!.startsWith("https://github.com/"))
     }
+
+    @Test
+    fun `gradeAnalytics detects newly published grades and graduation progress`() {
+        val prev = listOf(
+            GradeItem("高数", "90", 90.0, 5.0, 4.0, "必修课", courseCode = "M1", termLabel = "2026秋"),
+        )
+        val curr = listOf(
+            GradeItem("高数", "90", 90.0, 5.0, 4.0, "必修课", courseCode = "M1", termLabel = "2026秋"),
+            GradeItem("数据结构", "94", 94.0, 4.0, 4.4, "必修课", courseCode = "CS1", termLabel = "2026秋"),
+        )
+        val diff = GradeAnalytics.findNewlyPublished(prev, curr)
+        assertEquals(1, diff.size)
+        assertEquals("数据结构", diff[0].name)
+
+        assertEquals(0, GradeAnalytics.findNewlyPublished(emptyList(), curr).size)
+        assertEquals(50, GradeAnalytics.graduationProgressPercent(80.0, 160.0))
+        assertEquals(100, GradeAnalytics.graduationProgressPercent(180.0, 160.0))
+    }
 }

@@ -86,4 +86,25 @@ object GradeAnalytics {
             excellentRate = excellentRate,
         )
     }
+
+    /**
+     * 成绩出分雷达：对比旧缓存与新拉取的成绩列表，找出新出分或分数发生更新的课程唯一键。
+     */
+    fun stableKey(item: GradeItem): String =
+        (item.courseCode?.takeIf { it.isNotBlank() } ?: item.name.trim()) + "::" + (item.termLabel.orEmpty())
+
+    fun findNewlyPublished(previous: List<GradeItem>, current: List<GradeItem>): List<GradeItem> {
+        if (previous.isEmpty() || current.isEmpty()) return emptyList()
+        val prevMap = previous.associateBy { stableKey(it) }
+        return current.filter { item ->
+            val old = prevMap[stableKey(item)]
+            old == null || (old.score != item.score && !item.score.isNullOrBlank())
+        }
+    }
+
+    /** 计算毕业学分完成百分比（0..100） */
+    fun graduationProgressPercent(earnedCredits: Double, targetCredits: Double): Int {
+        if (targetCredits <= 0.0) return 0
+        return ((earnedCredits / targetCredits) * 100.0).toInt().coerceIn(0, 100)
+    }
 }

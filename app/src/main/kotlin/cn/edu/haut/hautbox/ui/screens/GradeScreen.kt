@@ -76,6 +76,8 @@ fun GradeScreen(
     state: AppUiState,
     onLoadTerm: (Term, Boolean) -> Unit,
     onLoadAll: () -> Unit,
+    onExportReportPoster: (termTitle: String, items: List<GradeItem>, summary: GradeSummary, gpaScale4: Boolean, privacyMask: Boolean) -> Unit = { _, _, _, _, _ -> },
+    onSetGraduationTarget: (Double) -> Unit = {},
     initialAllTerms: Boolean = false,
     embeddedHeader: Boolean = false,
 ) {
@@ -187,6 +189,23 @@ fun GradeScreen(
                 },
                 size = 36.dp,
             )
+            if (filteredItems.isNotEmpty()) {
+                Spacer(modifier = Modifier.width(6.dp))
+                GlassIconButton(
+                    icon = HautIcons.Share,
+                    contentDescription = "导出成绩单海报",
+                    onClick = {
+                        onExportReportPoster(
+                            effectiveTerm?.displayLabel ?: "全部学期汇总",
+                            filteredItems,
+                            summary,
+                            gpaScale4,
+                            privacyMask,
+                        )
+                    },
+                    size = 36.dp,
+                )
+            }
             Spacer(modifier = Modifier.width(6.dp))
             GlassPillButton(
                 label = pillLabel,
@@ -227,7 +246,15 @@ fun GradeScreen(
                         item {
                             GradeAnalyticsCard(
                                 analytics = analytics,
+                                earnedCredits = summary.credits,
+                                graduationTargetCredits = state.graduationTargetCredits,
+                                showGraduationProgress = effectiveTerm == null,
                                 privacyMask = privacyMask,
+                                onCycleTarget = {
+                                    val presets = listOf(150.0, 160.0, 170.0, 180.0)
+                                    val next = presets.firstOrNull { it > state.graduationTargetCredits + 0.5 } ?: presets.first()
+                                    onSetGraduationTarget(next)
+                                },
                             )
                         }
                     }
@@ -328,7 +355,12 @@ fun GradeScreen(
                     }
                 } else if (effectiveTerm != null || sortMode != 0 || searchQuery.isNotBlank()) {
                     items(filteredItems) { item ->
-                        GradeRowCard(item = item, privacyMask = privacyMask, onClick = { detailItem = item })
+                        GradeRowCard(
+                            item = item,
+                            privacyMask = privacyMask,
+                            isNewlyPublished = GradeAnalytics.stableKey(item) in state.newlyPublishedGradeKeys,
+                            onClick = { detailItem = item },
+                        )
                     }
                 } else {
                     for (term in options) {
@@ -342,7 +374,12 @@ fun GradeScreen(
                         if (termList.isNotEmpty()) {
                             item { SectionEyebrow(term.displayLabel) }
                             items(termList) { item ->
-                                GradeRowCard(item = item, privacyMask = privacyMask, onClick = { detailItem = item })
+                                GradeRowCard(
+                                    item = item,
+                                    privacyMask = privacyMask,
+                                    isNewlyPublished = GradeAnalytics.stableKey(item) in state.newlyPublishedGradeKeys,
+                                    onClick = { detailItem = item },
+                                )
                             }
                         }
                     }
@@ -496,7 +533,11 @@ private fun GpaHeroCard(
 @Composable
 private fun GradeAnalyticsCard(
     analytics: GradeAnalyticsSummary,
+    earnedCredits: Double,
+    graduationTargetCredits: Double,
+    showGraduationProgress: Boolean,
     privacyMask: Boolean,
+    onCycleTarget: () -> Unit,
 ) {
     val t = LocalHautTokens.current
     val bandColors = listOf(t.success, t.primary, t.secondary, t.warning, t.danger)
@@ -600,6 +641,52 @@ private fun GradeAnalyticsCard(
                 }
             }
         }
+
+        if (showGraduationProgress) {
+            val pct = GradeAnalytics.graduationProgressPercent(earnedCredits, graduationTargetCredits)
+            Spacer(modifier = Modifier.height(12.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = "毕业学分进度（%.1f / %.0f）".format(earnedCredits, graduationTargetCredits),
+                    fontSize = 11.5.sp,
+                    color = t.textSecondary,
+                )
+                Box(
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .background(t.primary.copy(alpha = if (t.isDark) 0.18f else 0.11f))
+                        .clickable(onClick = onCycleTarget)
+                        .padding(horizontal = 8.dp, vertical = 2.dp),
+                ) {
+                    Text(
+                        text = "$pct% · 点改目标",
+                        fontSize = 10.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = t.primary,
+                    )
+                }
+            }
+            Spacer(modifier = Modifier.height(6.dp))
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(7.dp)
+                    .clip(CircleShape)
+                    .background(t.well),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth((pct / 100f).coerceIn(0.03f, 1f))
+                        .height(7.dp)
+                        .clip(CircleShape)
+                        .background(Brush.horizontalGradient(listOf(t.primary, t.success))),
+                )
+            }
+        }
     }
 }
 
@@ -698,6 +785,7 @@ private fun GpaSparkline(points: List<Pair<String, Double>>) {
 private fun GradeRowCard(
     item: GradeItem,
     privacyMask: Boolean,
+    isNewlyPublished: Boolean = false,
     onClick: () -> Unit,
 ) {
     val t = LocalHautTokens.current
@@ -719,14 +807,35 @@ private fun GradeRowCard(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = item.name,
-                    fontSize = 14.5.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = t.textPrimary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Text(
+                        text = item.name,
+                        fontSize = 14.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = t.textPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                    if (isNewlyPublished) {
+                        Box(
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .background(t.success.copy(alpha = if (t.isDark) 0.24f else 0.14f))
+                                .padding(horizontal = 6.dp, vertical = 1.dp),
+                        ) {
+                            Text(
+                                text = "新出",
+                                fontSize = 9.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = t.success,
+                            )
+                        }
+                    }
+                }
                 Spacer(modifier = Modifier.height(4.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     if (!item.nature.isNullOrBlank()) {

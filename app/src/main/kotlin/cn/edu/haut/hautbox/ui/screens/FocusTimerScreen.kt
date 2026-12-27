@@ -24,6 +24,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
@@ -42,6 +44,8 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import cn.edu.haut.hautbox.data.campus.AmbientNoiseEngine
+import cn.edu.haut.hautbox.data.campus.AmbientNoisePreset
 import cn.edu.haut.hautbox.data.campus.FocusAnalyzer
 import cn.edu.haut.hautbox.data.campus.FocusSession
 import cn.edu.haut.hautbox.data.store.AppUiState
@@ -87,6 +91,19 @@ fun FocusTimerScreen(
     }
     val selectedCourse = timer.courseName
     var showCoursePicker by remember { mutableStateOf(false) }
+    var noisePreset by remember { mutableStateOf(AmbientNoisePreset.OFF) }
+    val noiseEngine = remember { AmbientNoiseEngine() }
+
+    LaunchedEffect(running, noisePreset) {
+        if (running && noisePreset != AmbientNoisePreset.OFF) {
+            noiseEngine.setPreset(noisePreset)
+        } else {
+            noiseEngine.stop()
+        }
+    }
+    DisposableEffect(Unit) {
+        onDispose { noiseEngine.stop() }
+    }
 
     // 仅在运行中按整秒对齐刷新本页；暂停时零开销
     val nowMs by produceState(initialValue = timer.now(), running) {
@@ -278,6 +295,44 @@ fun FocusTimerScreen(
                                 showArrow = false,
                                 onClick = onFinishNow,
                             )
+                        }
+
+                        Spacer(modifier = Modifier.height(14.dp))
+
+                        // 零资源实时合成环境白噪音切换
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(text = "环境音", fontSize = 11.sp, color = t.textTertiary)
+                            for (preset in AmbientNoisePreset.entries) {
+                                val sel = noisePreset == preset
+                                Box(
+                                    modifier = Modifier
+                                        .clip(CircleShape)
+                                        .background(
+                                            if (sel) t.secondary.copy(alpha = if (t.isDark) 0.24f else 0.14f)
+                                            else t.well,
+                                        )
+                                        .border(
+                                            0.7.dp,
+                                            if (sel) t.secondary.copy(alpha = 0.45f) else t.border,
+                                            CircleShape,
+                                        )
+                                        .clickable {
+                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            noisePreset = preset
+                                        }
+                                        .padding(horizontal = 10.dp, vertical = 4.dp),
+                                ) {
+                                    Text(
+                                        text = preset.label,
+                                        fontSize = 11.sp,
+                                        fontWeight = if (sel) FontWeight.SemiBold else FontWeight.Normal,
+                                        color = if (sel) t.secondary else t.textSecondary,
+                                    )
+                                }
+                            }
                         }
                     }
                 }

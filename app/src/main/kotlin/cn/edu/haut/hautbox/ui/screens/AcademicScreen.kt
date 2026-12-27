@@ -46,6 +46,7 @@ import androidx.compose.ui.unit.sp
 import cn.edu.haut.hautbox.data.campus.GpaSimulator
 import cn.edu.haut.hautbox.data.campus.PlannedCourse
 import cn.edu.haut.hautbox.data.model.Course
+import cn.edu.haut.hautbox.data.model.GradeItem
 import cn.edu.haut.hautbox.data.model.GradeSummary
 import cn.edu.haut.hautbox.data.model.Term
 import cn.edu.haut.hautbox.data.store.AppUiState
@@ -68,6 +69,8 @@ fun AcademicScreen(
     onLoadTerm: (Term, Boolean) -> Unit,
     onLoadAll: () -> Unit,
     onRefreshExams: () -> Unit,
+    onExportGradePoster: (termTitle: String, items: List<GradeItem>, summary: GradeSummary, gpaScale4: Boolean, privacyMask: Boolean) -> Unit = { _, _, _, _, _ -> },
+    onSetGraduationTarget: (Double) -> Unit = {},
     nowMillis: Long = System.currentTimeMillis(),
 ) {
     val t = LocalHautTokens.current
@@ -144,6 +147,8 @@ fun AcademicScreen(
                     state = state,
                     onLoadTerm = onLoadTerm,
                     onLoadAll = onLoadAll,
+                    onExportReportPoster = onExportGradePoster,
+                    onSetGraduationTarget = onSetGraduationTarget,
                     initialAllTerms = initialAllTerms,
                     embeddedHeader = true,
                 )

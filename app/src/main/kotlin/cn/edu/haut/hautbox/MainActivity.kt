@@ -67,9 +67,12 @@ import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import cn.edu.haut.hautbox.data.campus.AppUpdateChecker
+import cn.edu.haut.hautbox.data.campus.GradeReportRenderer
 import cn.edu.haut.hautbox.data.campus.PeerScheduleMatcher
 import cn.edu.haut.hautbox.data.campus.ScheduleExporter
 import cn.edu.haut.hautbox.data.campus.SchedulePosterRenderer
+import cn.edu.haut.hautbox.data.model.GradeItem
+import cn.edu.haut.hautbox.data.model.GradeSummary
 import cn.edu.haut.hautbox.data.store.AppUiState
 import cn.edu.haut.hautbox.data.store.HautRepository
 import cn.edu.haut.hautbox.data.store.ThemeSetting
@@ -407,6 +410,47 @@ fun HautMainShell(
         }
     }
 
+    fun exportGradePoster(
+        studentName: String,
+        termTitle: String,
+        items: List<GradeItem>,
+        summary: GradeSummary,
+        gpaScale4: Boolean,
+        privacyMask: Boolean,
+        darkTheme: Boolean,
+    ) {
+        scope.launch {
+            val res = withContext(Dispatchers.Default) {
+                runCatching {
+                    val exportDir = File(ctx.cacheDir, "exports").apply { mkdirs() }
+                    val file = File(exportDir, "haut-grade-report.png")
+                    GradeReportRenderer.renderToPngFile(
+                        studentName = studentName,
+                        termTitle = termTitle,
+                        items = items,
+                        summary = summary,
+                        gpaScale4 = gpaScale4,
+                        privacyMask = privacyMask,
+                        isDark = darkTheme,
+                        outputFile = file,
+                    )
+                }
+            }
+            res.onSuccess { file ->
+                val uri = FileProvider.getUriForFile(ctx, "${ctx.packageName}.fileprovider", file)
+                val intent = Intent(Intent.ACTION_SEND).apply {
+                    type = "image/png"
+                    putExtra(Intent.EXTRA_STREAM, uri)
+                    putExtra(Intent.EXTRA_SUBJECT, "HAUT BOX 成绩单 ($termTitle)")
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+                ctx.startActivity(Intent.createChooser(intent, "保存或分享 1080P 成绩单长图"))
+            }.onFailure {
+                showMessage("生成成绩单失败：${it.message ?: "未知错误"}")
+            }
+        }
+    }
+
     fun exportBackup() {
         runCatching {
             val json = repo.exportBackupJson()
@@ -709,6 +753,21 @@ fun HautMainShell(
                                         },
                                         onLoadAll = { scope.launch { repo.loadAllGrades() } },
                                         onRefreshExams = { scope.launch { repo.refreshAll(force = true) } },
+                                        onExportGradePoster = { termTitle, items, summary, gpa4, mask ->
+                                            exportGradePoster(
+                                                studentName = state.studentName ?: "工大同学",
+                                                termTitle = termTitle,
+                                                items = items,
+                                                summary = summary,
+                                                gpaScale4 = gpa4,
+                                                privacyMask = mask,
+                                                darkTheme = t.isDark,
+                                            )
+                                        },
+                                        onSetGraduationTarget = { target ->
+                                            repo.setGraduationTargetCredits(target)
+                                            showMessage("毕业目标学分已设为 ${target.toInt()} 学分")
+                                        },
                                         nowMillis = nowMillis,
                                     )
 
