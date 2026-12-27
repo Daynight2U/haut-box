@@ -66,6 +66,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
+import cn.edu.haut.hautbox.data.campus.AppUpdateChecker
+import cn.edu.haut.hautbox.data.campus.PeerScheduleMatcher
 import cn.edu.haut.hautbox.data.campus.ScheduleExporter
 import cn.edu.haut.hautbox.data.campus.SchedulePosterRenderer
 import cn.edu.haut.hautbox.data.store.AppUiState
@@ -83,6 +85,7 @@ import cn.edu.haut.hautbox.ui.screens.DormUtilityScreen
 import cn.edu.haut.hautbox.ui.screens.FocusTimerScreen
 import cn.edu.haut.hautbox.ui.screens.LibraryScreen
 import cn.edu.haut.hautbox.ui.screens.LoginScreen
+import cn.edu.haut.hautbox.ui.screens.PeerScheduleScreen
 import cn.edu.haut.hautbox.ui.screens.PeriodEditorScreen
 import cn.edu.haut.hautbox.ui.screens.ScheduleScreen
 import cn.edu.haut.hautbox.ui.screens.TodayScreen
@@ -110,6 +113,7 @@ private enum class SubRoute {
     FOCUS,
     GUIDE,
     DEADLINES,
+    PEER,
 }
 
 class MainActivity : ComponentActivity() {
@@ -176,6 +180,7 @@ class MainActivity : ComponentActivity() {
                 themeSetting = state.themeSetting,
                 visualStyle = state.visualStyle,
                 blurTier = state.blurTier,
+                dynamicColor = state.dynamicColor,
             ) {
                 if (!state.hasSessionOrDemo) {
                     LoginScreen(
@@ -566,6 +571,33 @@ fun HautMainShell(
                         nowMillis = nowMillis,
                     )
 
+                    SubRoute.PEER -> PeerScheduleScreen(
+                        state = state,
+                        onBack = { setSubRoute(SubRoute.NONE) },
+                        onShareMyCompactJson = {
+                            val data = state.schedule
+                            if (data == null || data.courses.isEmpty()) {
+                                showMessage("当前暂无课表可分享")
+                            } else {
+                                val compact = PeerScheduleMatcher.exportCompactJson(data)
+                                shareText(compact, chooserTitle = "分享脱敏课表代码（共同空课对比）")
+                            }
+                        },
+                        onImportPeerJson = { raw ->
+                            val res = repo.importPeerSchedule(raw)
+                            res.onSuccess { showMessage(it) }
+                            res
+                        },
+                        onLoadDemoPeer = {
+                            repo.loadDemoPeerSchedule()
+                            showMessage("已载入演示室友课表")
+                        },
+                        onClearPeer = {
+                            repo.clearPeerSchedule()
+                            showMessage("已清除对方课表对比")
+                        },
+                    )
+
                     SubRoute.NONE -> {
                         Box(modifier = Modifier.fillMaxSize()) {
                             Crossfade(targetState = tabIndex, label = "mainTabs") { idx ->
@@ -690,6 +722,7 @@ fun HautMainShell(
                                         onOpenFocus = { setSubRoute(SubRoute.FOCUS) },
                                         onOpenGuide = { setSubRoute(SubRoute.GUIDE) },
                                         onOpenDeadlines = { setSubRoute(SubRoute.DEADLINES) },
+                                        onOpenPeer = { setSubRoute(SubRoute.PEER) },
                                         onExportIcs = { exportIcs(state) },
                                         onExportBackup = ::exportBackup,
                                         onImportBackup = onRequestImportBackup,
@@ -706,6 +739,7 @@ fun HautMainShell(
                                         onSetTheme = { repo.setThemeSetting(it) },
                                         onSetStyle = { repo.setVisualStyle(it) },
                                         onSetBlurTier = { repo.setBlurTier(it) },
+                                        onSetDynamicColor = { repo.setDynamicColor(it) },
                                         onSetClassRemind = { on ->
                                             if (on) onRequestNotificationPermission()
                                             repo.setClassRemind(on)
@@ -736,6 +770,18 @@ fun HautMainShell(
                                         },
                                         onUploadWebDav = { repo.uploadBackupToWebDav() },
                                         onRestoreWebDav = { repo.restoreBackupFromWebDav() },
+                                        onCheckUpdate = {
+                                            withContext(Dispatchers.IO) {
+                                                AppUpdateChecker.checkLatest(BuildConfig.VERSION_NAME)
+                                            }
+                                        },
+                                        onOpenUrl = { url ->
+                                            runCatching {
+                                                ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+                                            }.onFailure {
+                                                showMessage("无法打开链接：$url")
+                                            }
+                                        },
                                         onLoadDemo = {
                                             repo.enterDemoMode()
                                             tabIndex = 0

@@ -1,0 +1,69 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/root"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:orientation="vertical"
+    android:padding="14dp"
+    android:background="@drawable/widget_bg_dark">
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="horizontal"
+        android:gravity="center_vertical">
+
+        <ImageView
+            android:layout_width="3.5dp"
+            android:layout_height="12dp"
+            android:src="@drawable/widget_accent"
+            android:contentDescription="@null" />
+
+        <TextView
+            android:id="@+id/tvDdlHeader"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:layout_marginStart="7dp"
+            android:singleLine="true"
+            android:ellipsize="end"
+            android:textSize="11sp"
+            android:textStyle="bold"
+            android:textColor="#F4F7FF"
+            android:text="近期 DDL" />
+    </LinearLayout>
+
+    <TextView
+        android:id="@+id/tvDdlRow1"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="8dp"
+        android:singleLine="true"
+        android:ellipsize="end"
+        android:textSize="12.5sp"
+        android:textStyle="bold"
+        android:textColor="#F4F7FF"
+        android:text="实验三 · 剩 14 小时" />
+
+    <TextView
+        android:id="@+id/tvDdlRow2"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="5dp"
+        android:singleLine="true"
+        android:ellipsize="end"
+        android:textSize="11.5sp"
+        android:textColor="#CBD5E1"
+        android:text="操作系统报告 · 2 天后" />
+
+    <TextView
+        android:id="@+id/tvDdlRow3"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="5dp"
+        android:singleLine="true"
+        android:ellipsize="end"
+        android:textSize="11sp"
+        android:textColor="#94A3B8"
+        android:text="英语听力 · 5 天后" />
+</LinearLayout>

@@ -25,6 +25,8 @@ import cn.edu.haut.hautbox.data.campus.DeadlineStore
 import cn.edu.haut.hautbox.data.campus.FocusAnalyzer
 import cn.edu.haut.hautbox.data.campus.FocusSession
 import cn.edu.haut.hautbox.data.campus.LocalBackupManager
+import cn.edu.haut.hautbox.data.campus.PeerSchedule
+import cn.edu.haut.hautbox.data.campus.PeerScheduleMatcher
 import cn.edu.haut.hautbox.data.campus.UtilityMeterRecord
 import cn.edu.haut.hautbox.data.campus.WanxiaoUtilityClient
 import cn.edu.haut.hautbox.data.campus.WebDavBackupClient
@@ -150,6 +152,7 @@ data class AppUiState(
     val themeSetting: ThemeSetting = ThemeSetting.DARK,
     val visualStyle: VisualStyle = VisualStyle.LIQUID_GLASS,
     val blurTier: Int = 1,
+    val dynamicColor: Boolean = false,
     val periods: List<Pair<String, String>> = PeriodTimes.defaults,
     val termStartOverride: LocalDate? = null,
     val classRemind: Boolean = true,
@@ -163,6 +166,7 @@ data class AppUiState(
     val deadlines: List<DeadlineItem> = emptyList(),
     val librarySearchHistory: List<String> = emptyList(),
     val savedBooks: List<CatalogBook> = emptyList(),
+    val peerSchedule: PeerSchedule? = null,
     val webdavUrl: String = "",
     val webdavUser: String = "",
     val webdavPass: String = "",
@@ -232,6 +236,7 @@ class HautRepository(context: Context) {
             else -> VisualStyle.LIQUID_GLASS
         }
         val blur = prefs.getInt("blurTier", 1).coerceIn(0, 2)
+        val dynamicColor = prefs.getBoolean("dynamicColor", false)
         val periods = PeriodTimes.decode(prefs.getString("periods", null))
         val overrideDate = prefs.getString("termStartOverride", null)?.let {
             runCatching { LocalDate.parse(it) }.getOrNull()
@@ -248,6 +253,9 @@ class HautRepository(context: Context) {
         val deadlineList = DeadlineStore.loadFromPrefs(prefs)
         val libHistory = loadStringList("librarySearchHistory")
         val savedBooks = loadSavedBooks()
+        val savedPeer = prefs.getString("peerScheduleJson", null)?.let {
+            PeerScheduleMatcher.parseCompactJson(it).getOrNull()
+        }
         val webdavUrl = prefs.getString("webdavUrl", "").orEmpty()
         val webdavUser = prefs.getString("webdavUser", "").orEmpty()
         val webdavPass = secure.getString("webdav_pass").orEmpty()
@@ -267,6 +275,7 @@ class HautRepository(context: Context) {
                 themeSetting = theme,
                 visualStyle = style,
                 blurTier = blur,
+                dynamicColor = dynamicColor,
                 periods = periods,
                 termStartOverride = overrideDate,
                 classRemind = classRemind,
@@ -280,6 +289,7 @@ class HautRepository(context: Context) {
                 deadlines = deadlineList,
                 librarySearchHistory = libHistory,
                 savedBooks = savedBooks,
+                peerSchedule = savedPeer,
                 webdavUrl = webdavUrl,
                 webdavUser = webdavUser,
                 webdavPass = webdavPass,
@@ -726,6 +736,7 @@ class HautRepository(context: Context) {
         val updated = (_state.value.utilityRecords + rec).sortedBy { it.timestampMillis }.takeLast(60)
         saveUtilityRecords(updated)
         _state.update { it.copy(utilityRecords = updated) }
+        pushCampusWidgetExtras()
     }
 
     fun removeUtilityRecord(id: String): UtilityMeterRecord? {
@@ -733,6 +744,7 @@ class HautRepository(context: Context) {
         val updated = _state.value.utilityRecords.filterNot { it.id == id }
         saveUtilityRecords(updated)
         _state.update { it.copy(utilityRecords = updated) }
+        pushCampusWidgetExtras()
         return removed
     }
 
@@ -741,6 +753,7 @@ class HautRepository(context: Context) {
         val updated = (_state.value.utilityRecords + record).sortedBy { it.timestampMillis }.takeLast(60)
         saveUtilityRecords(updated)
         _state.update { it.copy(utilityRecords = updated) }
+        pushCampusWidgetExtras()
     }
 
     suspend fun queryUtilityOnline(account: String): Result<UtilityMeterRecord> {
@@ -833,6 +846,7 @@ class HautRepository(context: Context) {
         val updated = (_state.value.deadlines + item).sortedBy { it.dueMillis }.take(200)
         DeadlineStore.saveToPrefs(prefs, updated)
         _state.update { it.copy(deadlines = updated) }
+        pushCampusWidgetExtras()
     }
 
     fun toggleDeadlineDone(id: String): DeadlineItem? {
@@ -843,6 +857,7 @@ class HautRepository(context: Context) {
         if (toggled != null) {
             DeadlineStore.saveToPrefs(prefs, updated)
             _state.update { it.copy(deadlines = updated) }
+            pushCampusWidgetExtras()
         }
         return toggled
     }
@@ -852,6 +867,7 @@ class HautRepository(context: Context) {
         val updated = _state.value.deadlines.filterNot { it.id == id }
         DeadlineStore.saveToPrefs(prefs, updated)
         _state.update { it.copy(deadlines = updated) }
+        pushCampusWidgetExtras()
         return removed
     }
 
@@ -860,6 +876,37 @@ class HautRepository(context: Context) {
         val updated = (_state.value.deadlines + item).sortedBy { it.dueMillis }.take(200)
         DeadlineStore.saveToPrefs(prefs, updated)
         _state.update { it.copy(deadlines = updated) }
+        pushCampusWidgetExtras()
+    }
+
+    // ---------------------------------------------------------------- 共同空课对比
+    fun importPeerSchedule(raw: String): Result<String> {
+        val parsed = PeerScheduleMatcher.parseCompactJson(raw)
+        val peer = parsed.getOrElse { return Result.failure(it) }
+        prefs.edit().putString("peerScheduleJson", raw.trim()).apply()
+        _state.update { it.copy(peerSchedule = peer) }
+        return Result.success("已载入「${peer.label}」共 ${peer.slots.size} 个课程时段")
+    }
+
+    fun loadDemoPeerSchedule() {
+        val demo = PeerScheduleMatcher.demoPeerSchedule()
+        _state.update { it.copy(peerSchedule = demo) }
+    }
+
+    fun clearPeerSchedule() {
+        prefs.edit().remove("peerScheduleJson").apply()
+        _state.update { it.copy(peerSchedule = null) }
+    }
+
+    fun setDynamicColor(enabled: Boolean) {
+        prefs.edit().putBoolean("dynamicColor", enabled).apply()
+        _state.update { it.copy(dynamicColor = enabled) }
+    }
+
+    private fun pushCampusWidgetExtras() {
+        val s = _state.value
+        WidgetData.saveCampusExtras(appCtx, s.deadlines, WanxiaoUtilityClient.analyze(s.utilityRecords))
+        WidgetRenderer.updateAll(appCtx)
     }
 
     // ---------------------------------------------------------------- 调休补课映射与自动勿扰
@@ -1310,6 +1357,11 @@ class HautRepository(context: Context) {
             courses = data.courses,
             skippedKeys = _state.value.skippedClassKeys,
             remaps = _state.value.dateRemaps.associate { it.dateYmd to it.targetDayOfWeek },
+        )
+        WidgetData.saveCampusExtras(
+            ctx = appCtx,
+            deadlines = _state.value.deadlines,
+            utility = WanxiaoUtilityClient.analyze(_state.value.utilityRecords),
         )
         WidgetRenderer.updateAll(appCtx)
         ClassReminder.reschedule(appCtx)

@@ -15,6 +15,7 @@ import cn.edu.haut.hautbox.data.campus.DeadlineStore
 import cn.edu.haut.hautbox.data.campus.FocusSession
 import cn.edu.haut.hautbox.data.campus.HautLibraryOpacClient
 import cn.edu.haut.hautbox.data.campus.LibraryHomeOverview
+import cn.edu.haut.hautbox.data.campus.PeerScheduleMatcher
 import cn.edu.haut.hautbox.data.campus.UtilityMeterRecord
 import cn.edu.haut.hautbox.data.demo.DemoData
 import cn.edu.haut.hautbox.data.store.AppUiState
@@ -32,6 +33,7 @@ import cn.edu.haut.hautbox.ui.screens.DormUtilityScreen
 import cn.edu.haut.hautbox.ui.screens.FocusTimerScreen
 import cn.edu.haut.hautbox.ui.screens.LibraryScreen
 import cn.edu.haut.hautbox.ui.screens.LoginScreen
+import cn.edu.haut.hautbox.ui.screens.PeerScheduleScreen
 import cn.edu.haut.hautbox.ui.screens.ScheduleScreen
 import cn.edu.haut.hautbox.ui.screens.TodayScreen
 import cn.edu.haut.hautbox.ui.screens.WifiScreen
@@ -132,6 +134,7 @@ class UiScreenshotTest {
             utilityRecords = demoUtility,
             focusSessions = demoFocus,
             deadlines = DeadlineStore.demoDeadlines(nowMs),
+            peerSchedule = PeerScheduleMatcher.demoPeerSchedule(),
             librarySearchHistory = listOf("数据结构", "操作系统", "算法导论"),
             savedBooks = HautLibraryOpacClient.demoBooks().take(1),
             wifiSsid = "STU_HAUT",
@@ -347,6 +350,17 @@ class UiScreenshotTest {
             onToggleDone = {},
             onRemove = {},
             nowMillis = fixedMillis,
+        )
+    }
+
+    @Test fun peerDark() = snap("peer_dark", ThemeSetting.DARK) { s ->
+        PeerScheduleScreen(
+            state = s,
+            onBack = {},
+            onShareMyCompactJson = {},
+            onImportPeerJson = { Result.success("ok") },
+            onLoadDemoPeer = {},
+            onClearPeer = {},
         )
     }
 

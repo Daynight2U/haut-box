@@ -51,6 +51,30 @@ class TodayWidget : AppWidgetProvider() {
     }
 }
 
+class DdlWidget : AppWidgetProvider() {
+    override fun onUpdate(context: Context, appWidgetManager: AppWidgetManager, appWidgetIds: IntArray) {
+        for (id in appWidgetIds) {
+            appWidgetManager.updateAppWidget(id, WidgetRenderer.buildDdl(context))
+        }
+    }
+
+    override fun onEnabled(context: Context) {
+        WidgetRenderer.updateAll(context)
+    }
+}
+
+class DormWidget : AppWidgetProvider() {
+    override fun onUpdate(context: Context, appWidgetManager: AppWidgetManager, appWidgetIds: IntArray) {
+        for (id in appWidgetIds) {
+            appWidgetManager.updateAppWidget(id, WidgetRenderer.buildDorm(context))
+        }
+    }
+
+    override fun onEnabled(context: Context) {
+        WidgetRenderer.updateAll(context)
+    }
+}
+
 class WidgetTickReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         when (intent.action) {

@@ -5,16 +5,16 @@
 <h1 align="center">HAUT BOX</h1>
 
 <p align="center">
-  <strong>河南工业大学新一代轻量原生校园助手 · 仅 1.31 MB 的全能掌上工具箱</strong><br>
-  今日时间线 · 调休补课与高清课表海报 · 上课自动勿扰 · DDL 倒计时 · 学分分析与 GPA 模拟 · 图书馆 OPAC · 宿舍水电 · 自习专注 · WebDAV 云备份
+  <strong>河南工业大学新一代轻量原生校园助手 · 仅 1.33 MB 的全能掌上工具箱</strong><br>
+  今日时间线 · 调休补课与高清课表海报 · 室友/情侣共同空课 · 上课自动勿扰 · 4 款桌面小组件 · DDL 倒计时 · 学分分析与 GPA 模拟 · Material You · 国内直连检查更新
 </p>
 
 <p align="center">
   <a href="LICENSE"><img alt="License" src="https://img.shields.io/badge/license-MIT-2563EB.svg"></a>
   <img alt="Platform" src="https://img.shields.io/badge/platform-Android%208.0%2B-3DDC84.svg">
   <img alt="Tech" src="https://img.shields.io/badge/Kotlin%202.1-Jetpack%20Compose-7F52FF.svg">
-  <img alt="APK Size" src="https://img.shields.io/badge/universal%20APK-1.31%20MB-059669.svg">
-  <img alt="Tests" src="https://img.shields.io/badge/tests-52%20passed-2563EB.svg">
+  <img alt="APK Size" src="https://img.shields.io/badge/universal%20APK-1.33%20MB-059669.svg">
+  <img alt="Tests" src="https://img.shields.io/badge/tests-55%20passed-2563EB.svg">
   <img alt="Privacy" src="https://img.shields.io/badge/privacy-Local--First-0EA5E9.svg">
 </p>
 
@@ -46,7 +46,7 @@
 
 ## 为什么选择 HAUT BOX？
 
-- **🪶 极轻体积，全架构通用**：彻底告别数十 MB 的跨平台引擎与重型依赖，纯原生 Kotlin + Jetpack Compose + R8 深度裁剪，单包全架构通用仅 **1.31 MB**（相比 v1.x 49 MB 直降 **97.3%**）。
+- **🪶 极轻体积，全架构通用**：彻底告别数十 MB 的跨平台引擎与重型依赖，纯原生 Kotlin + Jetpack Compose + R8 深度裁剪，单包全架构通用仅 **1.33 MB**（相比 v1.x 49 MB 直降 **97.3%**）。
 - **🔒 本地优先，零中转服务器**：无广告、无会员、无强制云账号。教务、图书馆与水电接口全部由手机直连官方服务；Cookie 与校园网密码经 `AndroidKeyStore` AES-256-GCM 硬件级加密保存。
 - **🛡️ 抗维护、抗误触、不丢数据**：借鉴头部开源校园 App 的工程实践，内置**课表保活**（教务返回空报文时不覆写本地课表）、**单日停课同步桌面小组件与 12 分钟闹钟**、**全场景破坏性操作一键撤销**以及**换机无损 JSON 备份恢复**。
 - **⚡ 秒开直达，全链路打通**：长按桌面图标直达「今日课表 / 馆藏检索 / 宿舍水电 / 自习专注」；首页课表可一键以当前课程开启专注计时，GPA 模拟可一键导入本学期在修课程。
@@ -55,15 +55,16 @@
 
 ## 版本演进对比
 
-| 维度 | v1.x（Flutter + Kotlin 混合） | v2.3（100% 原生 Kotlin + Compose） |
+| 维度 | v1.x（Flutter + Kotlin 混合） | v2.4（100% 原生 Kotlin + Compose） |
 |---|---|---|
-| **通用安装包体积** | 49 MB（单架构 17 MB） | **1.31 MB**（直降 **97.3%**，零冗余 `.so`） |
-| **导航与信息密度** | 传统标签页 | 四标签浮岛（**今天 · 课表 · 学业 · 校园**）+ 长按桌面快捷方式 |
-| **课表与提醒协同** | 基础周网格 | 三视图 + 点空白格加课 + **节假日调休补课规则** + **上课自动勿扰（下课恢复）** + 单日停课同步小组件与闹钟 + 课表保活 |
+| **通用安装包体积** | 49 MB（单架构 17 MB） | **1.33 MB**（直降 **97.3%**，零冗余 `.so`） |
+| **导航与视觉体验** | 传统标签页 | 四标签浮岛（**今天 · 课表 · 学业 · 校园**）+ **Android 12+ Material You 动态取色** + 长按桌面快捷方式 |
+| **课表与提醒协同** | 基础周网格 | 三视图 + 点空白格加课 + **室友/情侣离线共同空课矩阵** + 节假日调休补课 + 上课自动勿扰 + 单日停课同步 + 课表保活 |
+| **桌面小组件** | 2 款基础卡片 | **4 款零耗电小组件**：`2×2 下一节课` · `4×2 今日课表` · **`2×2 DDL 倒计时`** · **`2×2 宿舍电费余量`** |
 | **分享与导出** | 无 | **1080P 高清周课表海报 (`.png`)** + 纯文本清单 + RFC 5545 标准 `.ics`（课程 + 考试 + DDL + `VALARM`） |
-| **学业与隐私** | 列表 + 总 GPA | `BigDecimal` 加权 + 重修去重 + **分数段与学分结构分析** + 5.0/4.0 切换 + 一键隐私遮罩 + GPA 模拟导入在修课 |
+| **学业与隐私** | 列表 + 总 GPA | `BigDecimal` 加权 + 重修去重 + 分数段与学分结构分析 + 5.0/4.0 切换 + 一键隐私遮罩 + GPA 模拟导入在修课 |
 | **校园生活工具** | 仅教务与校园网 | **DDL 倒计时** · **图书馆 OPAC（含历史与离线书单）** · **完美校园水电直查与走势** · **抗杀后台挂钟番茄钟** · **双校区空课与热线** |
-| **数据迁移** | 无 | **本地无损 JSON 备份 + WebDAV（坚果云 / Alist）云端同步**（严格排除密码与 Cookie） |
+| **备份与更新** | 无 | **本地无损 JSON 备份 + WebDAV（坚果云 / Alist）云端同步** + **应用内 GitHub Release 检查更新（内置 `ghfast` / `gh-proxy` 国内直连镜像下载）** |
 
 ---
 
@@ -95,7 +96,8 @@
 - **宿舍智能水电 (`xqh5.17wanxiao.com`)**：完美校园 `customerCode=43` HTTPS POST 表单在线查询 + 手工抄表 + Canvas 走势折线 + 日均耗电与预计可用天数推算及低电量预警；
 - **抗杀后台番茄专注钟**：基于**挂钟结束时间戳**驱动（无漂移，进程被回收重启仍可恢复进度），切到其他页面时底部浮现实时进度胶囊，按真实专注分钟入库，附近 7 日柱状图；
 - **双校区指南**：莲花街 / 嵩山路校区切换，结合课表高亮今日 5 大节空课自习时段、开放教学楼、食堂营业时间及一键复制/拨号校内热线；
-- **校园网自动认证、自动勿扰与云备份**：深澜 Srun3k 事件驱动守护 + **上课自动勿扰（下课自动恢复）** + 2×2/4×2 桌面小组件 + 本地 `.json` 与 **WebDAV（坚果云 / Alist）云端备份恢复**。
+- **室友 / 情侣离线共同空课对比**：零服务器中转，一键导出脱敏课表代码发给对方，粘贴即可在 5 大节 × 周一至周五(日) 矩阵中一眼定位两人共同空闲时段与推荐约饭/自习时间；
+- **校园网自动认证、自动勿扰、4 款桌面小组件与云备份**：深澜 Srun3k 事件驱动守护 + 上课自动勿扰（下课自动恢复） + `2×2 下一节课` / `4×2 今日课表` / `2×2 DDL 倒计时` / `2×2 宿舍电费` 四款桌面小组件 + Android 12+ Material You 动态取色 + 本地 `.json` / WebDAV 云备份 + **应用内 GitHub Release 检查更新（内置 `ghfast` / `gh-proxy` 国内直连加速下载）**。
 
 ---
 
@@ -131,15 +133,15 @@
 git clone https://github.com/Daynight2U/haut-box.git
 cd haut-box
 
-# 运行全部 52 项单元测试与 Roborazzi 视觉回归测试
+# 运行全部 55 项单元测试与 Roborazzi 视觉回归测试
 ./gradlew testDebugUnitTest
 
-# 构建全架构通用 Release APK（R8 压缩后实测 1.31 MB）
+# 构建全架构通用 Release APK（R8 压缩后实测 1.33 MB）
 ./gradlew assembleRelease
 # 产物：app/build/outputs/apk/release/app-release.apk
 ```
 
-预编译通用安装包：[`release/haut-box-v2.3.0-universal.apk`](release/haut-box-v2.3.0-universal.apk)（已配置 `.github/workflows/ci.yml` 与 `release.yml` 自动测试与发版）。
+预编译通用安装包：[`release/haut-box-v2.4.0-universal.apk`](release/haut-box-v2.4.0-universal.apk)（已配置 `.github/workflows/ci.yml` 与 `release.yml` 自动测试与发版）。
 
 ---
 

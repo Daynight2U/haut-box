@@ -13,6 +13,7 @@ import android.view.View
 import android.widget.RemoteViews
 import cn.edu.haut.hautbox.MainActivity
 import cn.edu.haut.hautbox.R
+import cn.edu.haut.hautbox.data.campus.DeadlineStore
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Locale
@@ -32,6 +33,14 @@ object WidgetRenderer {
         val today = ComponentName(ctx, TodayWidget::class.java)
         for (id in mgr.getAppWidgetIds(today)) {
             mgr.updateAppWidget(id, buildToday(ctx, id))
+        }
+        val ddl = ComponentName(ctx, DdlWidget::class.java)
+        for (id in mgr.getAppWidgetIds(ddl)) {
+            mgr.updateAppWidget(id, buildDdl(ctx))
+        }
+        val dorm = ComponentName(ctx, DormWidget::class.java)
+        for (id in mgr.getAppWidgetIds(dorm)) {
+            mgr.updateAppWidget(id, buildDorm(ctx))
         }
         scheduleTick(ctx)
     }
@@ -173,6 +182,71 @@ object WidgetRenderer {
         return rv
     }
 
+    fun buildDdl(ctx: Context): RemoteViews {
+        val rv = RemoteViews(ctx.packageName, R.layout.widget_ddl)
+        val night = isNight(ctx)
+        applySkin(
+            rv, night,
+            primary = intArrayOf(R.id.tvDdlHeader, R.id.tvDdlRow1),
+            secondary = intArrayOf(R.id.tvDdlRow2),
+            tertiary = intArrayOf(R.id.tvDdlRow3),
+        )
+        val (ddls, _) = WidgetData.loadCampusExtras(ctx)
+        val nowMs = System.currentTimeMillis()
+        val rows = intArrayOf(R.id.tvDdlRow1, R.id.tvDdlRow2, R.id.tvDdlRow3)
+        if (ddls.isEmpty()) {
+            rv.setTextViewText(R.id.tvDdlHeader, "DDL 倒计时")
+            rv.setTextViewText(R.id.tvDdlRow1, "近期无待交事项")
+            rv.setViewVisibility(R.id.tvDdlRow2, View.GONE)
+            rv.setViewVisibility(R.id.tvDdlRow3, View.GONE)
+        } else {
+            rv.setTextViewText(R.id.tvDdlHeader, "待完成 DDL (${ddls.size})")
+            for (i in rows.indices) {
+                val item = ddls.getOrNull(i)
+                if (item == null) {
+                    rv.setViewVisibility(rows[i], View.GONE)
+                } else {
+                    rv.setViewVisibility(rows[i], View.VISIBLE)
+                    val cd = DeadlineStore.formatCountdown(item.second, nowMs)
+                    rv.setTextViewText(rows[i], "${item.first} · $cd")
+                }
+            }
+        }
+        bindClick(ctx, rv, shortcut = "deadlines", reqCode = 11)
+        return rv
+    }
+
+    fun buildDorm(ctx: Context): RemoteViews {
+        val rv = RemoteViews(ctx.packageName, R.layout.widget_dorm)
+        val night = isNight(ctx)
+        applySkin(
+            rv, night,
+            primary = intArrayOf(R.id.tvDormKwh),
+            secondary = intArrayOf(R.id.tvDormMeta),
+            tertiary = intArrayOf(R.id.tvDormRoom),
+        )
+        val (_, dorm) = WidgetData.loadCampusExtras(ctx)
+        if (dorm == null) {
+            rv.setTextViewText(R.id.tvDormRoom, "宿舍电费")
+            rv.setTextViewText(R.id.tvDormKwh, "未记录")
+            rv.setTextViewText(R.id.tvDormMeta, "点击同步或录入读数")
+        } else {
+            rv.setTextViewText(R.id.tvDormRoom, dorm.roomName)
+            rv.setTextViewText(R.id.tvDormKwh, String.format(Locale.US, "%.1f 度", dorm.electricKwh))
+            if (dorm.isLow) {
+                rv.setTextColor(R.id.tvDormKwh, if (night) 0xFFFBBF24.toInt() else 0xFFD97706.toInt())
+            }
+            val meta = when {
+                dorm.isLow -> "电量偏低 · 建议尽快充值"
+                dorm.daysLeft != null -> "预计可用约 ${dorm.daysLeft} 天"
+                else -> "点击查看用电曲线"
+            }
+            rv.setTextViewText(R.id.tvDormMeta, meta)
+        }
+        bindClick(ctx, rv, shortcut = "dorm", reqCode = 12)
+        return rv
+    }
+
     private fun applySkin(
         rv: RemoteViews,
         night: Boolean,
@@ -192,12 +266,13 @@ object WidgetRenderer {
         for (id in tertiary) rv.setTextColor(id, cTertiary)
     }
 
-    private fun bindClick(ctx: Context, rv: RemoteViews) {
+    private fun bindClick(ctx: Context, rv: RemoteViews, shortcut: String? = null, reqCode: Int = 0) {
         val i = Intent(ctx, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            if (shortcut != null) putExtra("haut_shortcut", shortcut)
         }
         val pi = PendingIntent.getActivity(
-            ctx, 0, i,
+            ctx, reqCode, i,
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
         rv.setOnClickPendingIntent(R.id.root, pi)

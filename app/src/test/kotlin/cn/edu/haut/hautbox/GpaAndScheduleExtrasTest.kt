@@ -1,6 +1,7 @@
 package cn.edu.haut.hautbox
 
 import cn.edu.haut.hautbox.core.calendar.PeriodTimes
+import cn.edu.haut.hautbox.data.campus.AppUpdateChecker
 import cn.edu.haut.hautbox.data.campus.BackupPayload
 import cn.edu.haut.hautbox.data.campus.CampusDirectory
 import cn.edu.haut.hautbox.data.campus.DateRemap
@@ -14,7 +15,9 @@ import cn.edu.haut.hautbox.data.campus.GpaSimulator
 import cn.edu.haut.hautbox.data.campus.GradeAnalytics
 import cn.edu.haut.hautbox.data.campus.HautLibraryOpacClient
 import cn.edu.haut.hautbox.data.campus.LocalBackupManager
+import cn.edu.haut.hautbox.data.campus.PeerScheduleMatcher
 import cn.edu.haut.hautbox.data.campus.PlannedCourse
+import cn.edu.haut.hautbox.data.campus.SlotMatchState
 import cn.edu.haut.hautbox.data.campus.ScheduleExporter
 import cn.edu.haut.hautbox.data.campus.UtilityMeterRecord
 import cn.edu.haut.hautbox.data.campus.WebDavBackupClient
@@ -279,5 +282,56 @@ class GpaAndScheduleExtrasTest {
         val header = WebDavBackupClient.buildBasicAuthHeader("user@haut.edu.cn", "secret123")
         assertTrue(header.startsWith("Basic "))
         assertEquals("Basic dXNlckBoYXV0LmVkdS5jbjpzZWNyZXQxMjM=", header)
+    }
+
+    @Test
+    fun `peerScheduleMatcher exports parses and finds common free slots`() {
+        val sch = DemoData.schedule(DemoData.currentTerm, LocalDate.of(2026, 11, 4))
+        val compact = PeerScheduleMatcher.exportCompactJson(sch, label = "我的课表")
+        assertFalse(compact.contains("password", ignoreCase = true))
+        val parsed = PeerScheduleMatcher.parseCompactJson(compact).getOrThrow()
+        assertEquals("我的课表", parsed.label)
+        assertTrue(parsed.slots.isNotEmpty())
+
+        val peer = PeerScheduleMatcher.demoPeerSchedule()
+        val cells = PeerScheduleMatcher.compareWeek(sch.courses, peer.slots, week = 9, dayCount = 5)
+        assertEquals(25, cells.size)
+        assertTrue(cells.any { it.state == SlotMatchState.BOTH_FREE })
+        val summary = PeerScheduleMatcher.summarizeBestFreeSlots(cells)
+        assertTrue(summary.isNotEmpty())
+    }
+
+    @Test
+    fun `appUpdateChecker compares versions and builds domestic mirror apk urls`() {
+        assertTrue(AppUpdateChecker.compareVersions("2.3.0", "2.4.0") < 0)
+        assertEquals(0, AppUpdateChecker.compareVersions("v2.4.0", "2.4.0"))
+        assertTrue(AppUpdateChecker.compareVersions("2.4.1", "2.4.0") > 0)
+
+        val sample = """
+            {
+              "tag_name": "v2.4.0",
+              "name": "HAUT BOX v2.4.0",
+              "body": "- 共同空课对比\n- 国内直连镜像下载",
+              "html_url": "https://github.com/Daynight2U/haut-box/releases/tag/v2.4.0",
+              "assets": [
+                {
+                  "name": "haut-box-v2.4.0-universal.apk",
+                  "size": 1410000,
+                  "browser_download_url": "https://github.com/Daynight2U/haut-box/releases/download/v2.4.0/haut-box-v2.4.0-universal.apk"
+                }
+              ]
+            }
+        """.trimIndent()
+        val info = AppUpdateChecker.parseReleaseJson(sample, currentVersion = "2.3.0")
+        assertTrue(info.hasUpdate)
+        assertEquals("2.4.0", info.versionName)
+        assertEquals(1410000L, info.apkSizeBytes)
+
+        val ghfast = AppUpdateChecker.DOWNLOAD_MIRRORS.first { it.id == "ghfast" }
+        val ghproxy = AppUpdateChecker.DOWNLOAD_MIRRORS.first { it.id == "ghproxy" }
+        val direct = AppUpdateChecker.DOWNLOAD_MIRRORS.first { it.id == "direct" }
+        assertTrue(info.mirroredApkUrl(ghfast)!!.startsWith("https://ghfast.top/https://github.com/"))
+        assertTrue(info.mirroredApkUrl(ghproxy)!!.startsWith("https://gh-proxy.com/https://github.com/"))
+        assertTrue(info.mirroredApkUrl(direct)!!.startsWith("https://github.com/"))
     }
 }

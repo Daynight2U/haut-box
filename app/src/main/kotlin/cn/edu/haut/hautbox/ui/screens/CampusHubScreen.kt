@@ -1,5 +1,6 @@
 package cn.edu.haut.hautbox.ui.screens
 
+import android.os.Build
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -32,6 +33,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -52,6 +54,8 @@ import androidx.compose.ui.unit.sp
 import cn.edu.haut.hautbox.BuildConfig
 import cn.edu.haut.hautbox.core.calendar.PeriodTimes
 import cn.edu.haut.hautbox.core.calendar.TermCalendar
+import cn.edu.haut.hautbox.data.campus.AppReleaseInfo
+import cn.edu.haut.hautbox.data.campus.AppUpdateChecker
 import cn.edu.haut.hautbox.data.campus.DateRemap
 import cn.edu.haut.hautbox.data.campus.FocusAnalyzer
 import cn.edu.haut.hautbox.data.campus.WanxiaoUtilityClient
@@ -86,6 +90,7 @@ fun CampusHubScreen(
     onOpenFocus: () -> Unit,
     onOpenGuide: () -> Unit,
     onOpenDeadlines: () -> Unit = {},
+    onOpenPeer: () -> Unit = {},
     onExportIcs: () -> Unit,
     onExportBackup: () -> Unit = {},
     onImportBackup: () -> Unit = {},
@@ -93,6 +98,7 @@ fun CampusHubScreen(
     onSetTheme: (ThemeSetting) -> Unit,
     onSetStyle: (VisualStyle) -> Unit,
     onSetBlurTier: (Int) -> Unit,
+    onSetDynamicColor: (Boolean) -> Unit = {},
     onSetClassRemind: (Boolean) -> Unit,
     onSetAutoDnd: (Boolean) -> Unit = {},
     onSetTermStartOverride: (LocalDate?) -> Unit,
@@ -101,6 +107,8 @@ fun CampusHubScreen(
     onSaveWebDavConfig: (url: String, user: String, pass: String, path: String) -> Unit = { _, _, _, _ -> },
     onUploadWebDav: suspend () -> Result<String> = { Result.success("已备份") },
     onRestoreWebDav: suspend () -> Result<String> = { Result.success("已恢复") },
+    onCheckUpdate: suspend () -> Result<AppReleaseInfo> = { Result.failure(IllegalStateException("未配置检查更新")) },
+    onOpenUrl: (String) -> Unit = {},
     onLoadDemo: () -> Unit,
     onClearCache: () -> Unit,
     onLogout: () -> Unit,
@@ -112,6 +120,7 @@ fun CampusHubScreen(
     var showCalendarSheet by remember { mutableStateOf(false) }
     var showRemapSheet by remember { mutableStateOf(false) }
     var showWebDavSheet by remember { mutableStateOf(false) }
+    var showUpdateSheet by remember { mutableStateOf(false) }
 
     val displayName = state.studentName ?: if (state.demoMode) "演示同学" else "未登录"
     val studentMeta = buildString {
@@ -348,6 +357,16 @@ fun CampusHubScreen(
                         selectedIndex = state.blurTier.coerceIn(0, 2),
                         onSelect = onSetBlurTier,
                     )
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                        RowDivider()
+                        SwitchActionRow(
+                            icon = HautIcons.Sparkles,
+                            title = "Material You 动态取色",
+                            subtitle = "跟随系统壁纸自动生成强调色与极光背景",
+                            checked = state.dynamicColor,
+                            onCheckedChange = onSetDynamicColor,
+                        )
+                    }
                 }
             }
 
@@ -400,6 +419,14 @@ fun CampusHubScreen(
                     )
                     RowDivider(indentStart = 50.dp)
                     NavActionRow(
+                        icon = HautIcons.Calendar,
+                        title = "室友 / 情侣共同空课",
+                        subtitle = state.peerSchedule?.let { "已载入：${it.label} · 点击查看共同空课矩阵" }
+                            ?: "纯离线对比双方课表，一眼找到约饭/自习时段",
+                        onClick = onOpenPeer,
+                    )
+                    RowDivider(indentStart = 50.dp)
+                    NavActionRow(
                         icon = HautIcons.Share,
                         title = "导出本学期日历 (.ics)",
                         subtitle = "含课程、考场座位与 DDL 提醒，一键导入系统日历",
@@ -409,7 +436,7 @@ fun CampusHubScreen(
                     NavActionRow(
                         icon = HautIcons.More,
                         title = "桌面小组件添加指引",
-                        subtitle = "2×2 下一节课 · 4×2 今日课表",
+                        subtitle = "2×2 下一节课 · 4×2 今日课表 · 2×2 DDL · 2×2 宿舍电费",
                         onClick = { showWidgetGuide = true },
                     )
                 }
@@ -452,6 +479,13 @@ fun CampusHubScreen(
                         title = "清除本地报文缓存",
                         subtitle = "保留登录态与自定义课程，重新拉取最新数据",
                         onClick = onClearCache,
+                    )
+                    RowDivider(indentStart = 50.dp)
+                    NavActionRow(
+                        icon = HautIcons.Refresh,
+                        title = "检查新版本（国内直连镜像）",
+                        subtitle = "当前 v${BuildConfig.VERSION_NAME} · 支持 ghfast / gh-proxy 高速直连下载",
+                        onClick = { showUpdateSheet = true },
                     )
                 }
                 Spacer(modifier = Modifier.height(14.dp))
@@ -520,6 +554,14 @@ fun CampusHubScreen(
             onUpload = onUploadWebDav,
             onRestore = onRestoreWebDav,
             onDismiss = { showWebDavSheet = false },
+        )
+    }
+
+    if (showUpdateSheet) {
+        AppUpdateSheet(
+            onCheckUpdate = onCheckUpdate,
+            onOpenUrl = onOpenUrl,
+            onDismiss = { showUpdateSheet = false },
         )
     }
 }
@@ -642,7 +684,8 @@ private fun SwitchActionRow(
 private fun WidgetGuideSheet(onDismiss: () -> Unit) {
     val t = LocalHautTokens.current
     val guides = listOf(
-        "通用步骤" to "长按手机桌面空白处 -> 小组件 -> 找到「HAUT BOX」-> 拖出 2×2 或 4×2 卡片。",
+        "4 款可用组件" to "2×2 下一节课、4×2 今日课表、2×2 DDL 作业倒计时、2×2 宿舍电费余量。",
+        "通用步骤" to "长按手机桌面空白处 -> 小组件 -> 找到「HAUT BOX」-> 拖出所需卡片。",
         "小米 / HyperOS" to "长按桌面 -> 添加小部件 -> 搜索 HAUT BOX；建议在安全中心放开自启动。",
         "vivo / OriginOS" to "长按桌面 -> 原子组件 / 小部件 -> 找到 HAUT BOX。",
         "OPPO / ColorOS" to "长按桌面 -> 添加卡片 / 小部件 -> HAUT BOX。",
@@ -1005,6 +1048,164 @@ private fun WebDavBackupSheet(
                         }
                     },
                 )
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun AppUpdateSheet(
+    onCheckUpdate: suspend () -> Result<AppReleaseInfo>,
+    onOpenUrl: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val t = LocalHautTokens.current
+    val scope = rememberCoroutineScope()
+    var loading by remember { mutableStateOf(true) }
+    var release by remember { mutableStateOf<AppReleaseInfo?>(null) }
+    var errorMsg by remember { mutableStateOf<String?>(null) }
+    var mirrorIdx by remember { mutableIntStateOf(0) }
+
+    fun triggerCheck() {
+        loading = true
+        errorMsg = null
+        scope.launch {
+            val res = onCheckUpdate()
+            loading = false
+            res.onSuccess { release = it }
+                .onFailure { errorMsg = it.message ?: "检查更新失败" }
+        }
+    }
+
+    LaunchedEffect(Unit) { triggerCheck() }
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        containerColor = if (t.isDark) Color(0xFF10192E) else Color(0xFFFDFEFF),
+        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 26.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Text(text = "检查更新 · 国内直连加速", fontSize = 18.sp, fontWeight = FontWeight.Bold, color = t.textPrimary)
+            Text(
+                text = "当前版本 v${BuildConfig.VERSION_NAME} · 仓库 ${AppUpdateChecker.REPO}",
+                fontSize = 12.sp,
+                color = t.textTertiary,
+            )
+
+            when {
+                loading -> {
+                    Text(text = "正在查询 GitHub Release（自动回退国内加速节点）...", fontSize = 13.sp, color = t.textSecondary)
+                }
+                errorMsg != null -> {
+                    Text(text = "查询失败：$errorMsg", fontSize = 13.sp, color = t.warning)
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        PrimaryGradientButton(
+                            label = "重试检查",
+                            height = 44.dp,
+                            modifier = Modifier.weight(1f),
+                            onClick = ::triggerCheck,
+                        )
+                        GlassPillButton(
+                            label = "打开 Releases",
+                            accent = true,
+                            showArrow = false,
+                            onClick = { onOpenUrl(AppUpdateChecker.RELEASES_PAGE) },
+                        )
+                    }
+                }
+                release != null -> {
+                    val info = release!!
+                    val sizeMb = info.apkSizeBytes?.let {
+                        String.format(Locale.US, "%.2f MB", it / (1024.0 * 1024.0))
+                    }
+                    GlassCard(
+                        radius = 18.dp,
+                        padding = PaddingValues(14.dp),
+                        accentTint = if (info.hasUpdate) t.primary else t.success,
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = if (info.hasUpdate) "发现新版本 ${info.tagName}" else "已是最新版本 (${info.tagName})",
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = if (info.hasUpdate) t.primary else t.success,
+                            )
+                            if (sizeMb != null) {
+                                Text(text = sizeMb, fontSize = 11.5.sp, color = t.textTertiary)
+                            }
+                        }
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Text(
+                            text = info.notes.take(360),
+                            fontSize = 12.5.sp,
+                            lineHeight = 18.sp,
+                            color = t.textSecondary,
+                        )
+                    }
+
+                    Text(text = "选择下载通道（推荐国内直连镜像）", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = t.textSecondary)
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        AppUpdateChecker.DOWNLOAD_MIRRORS.forEachIndexed { idx, mirror ->
+                            val sel = idx == mirrorIdx
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(if (sel) t.primary.copy(alpha = 0.16f) else t.well)
+                                    .border(0.7.dp, if (sel) t.primary.copy(alpha = 0.5f) else t.border, RoundedCornerShape(12.dp))
+                                    .clickable { mirrorIdx = idx }
+                                    .padding(horizontal = 12.dp, vertical = 9.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Text(
+                                    text = mirror.label,
+                                    fontSize = 13.sp,
+                                    fontWeight = if (sel) FontWeight.SemiBold else FontWeight.Normal,
+                                    color = if (sel) t.primary else t.textPrimary,
+                                )
+                                if (sel) {
+                                    Text(text = "已选", fontSize = 11.sp, color = t.primary)
+                                }
+                            }
+                        }
+                    }
+
+                    val selectedMirror = AppUpdateChecker.DOWNLOAD_MIRRORS.getOrElse(mirrorIdx) {
+                        AppUpdateChecker.DOWNLOAD_MIRRORS.first()
+                    }
+                    val dlUrl = info.mirroredApkUrl(selectedMirror)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        PrimaryGradientButton(
+                            label = if (dlUrl != null) "直连下载 APK" else "打开 Release 页面",
+                            height = 46.dp,
+                            modifier = Modifier.weight(1f),
+                            onClick = { onOpenUrl(dlUrl ?: info.htmlUrl) },
+                        )
+                        GlassPillButton(
+                            label = "GitHub",
+                            accent = false,
+                            showArrow = false,
+                            onClick = { onOpenUrl(info.htmlUrl) },
+                        )
+                    }
+                }
             }
         }
     }

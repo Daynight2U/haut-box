@@ -3,8 +3,12 @@
     <string name="app_name">HAUT BOX</string>
     <string name="widget_next_name">下一节课 · HAUT BOX</string>
     <string name="widget_today_name">今日课表 · HAUT BOX</string>
+    <string name="widget_ddl_name">DDL 倒计时 · HAUT BOX</string>
+    <string name="widget_dorm_name">宿舍电费 · HAUT BOX</string>
     <string name="widget_next_desc">实时显示即将开始或正在进行的课程与教室</string>
     <string name="widget_today_desc">一览今日剩余课程与上课时间</string>
+    <string name="widget_ddl_desc">桌面速览最近 3 条待交作业与倒计时</string>
+    <string name="widget_dorm_desc">实时查看宿舍剩余电量与预计可用天数</string>
     <string name="shortcut_today_short">今日课表</string>
     <string name="shortcut_today_long">查看今日课程与倒计时</string>
     <string name="shortcut_library_short">馆藏检索</string>

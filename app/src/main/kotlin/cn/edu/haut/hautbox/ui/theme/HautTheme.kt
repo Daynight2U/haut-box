@@ -1,15 +1,19 @@
 package cn.edu.haut.hautbox.ui.theme
 
+import android.os.Build
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
+import androidx.compose.material3.dynamicDarkColorScheme
+import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -126,6 +130,7 @@ fun HautBoxTheme(
     themeSetting: ThemeSetting = ThemeSetting.DARK,
     visualStyle: VisualStyle = VisualStyle.LIQUID_GLASS,
     blurTier: Int = 1,
+    dynamicColor: Boolean = false,
     content: @Composable () -> Unit,
 ) {
     val isDark = when (themeSetting) {
@@ -133,7 +138,19 @@ fun HautBoxTheme(
         ThemeSetting.LIGHT -> false
         ThemeSetting.DARK -> true
     }
-    val tokens = if (isDark) HautTokens.dark(visualStyle, blurTier) else HautTokens.light(visualStyle, blurTier)
+    val baseTokens = if (isDark) HautTokens.dark(visualStyle, blurTier) else HautTokens.light(visualStyle, blurTier)
+    val ctx = LocalContext.current
+    val tokens = if (dynamicColor && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+        val dyn = if (isDark) dynamicDarkColorScheme(ctx) else dynamicLightColorScheme(ctx)
+        baseTokens.copy(
+            primary = dyn.primary,
+            secondary = dyn.secondary,
+            violet = dyn.tertiary,
+            auroraColors = listOf(dyn.primary, dyn.secondary, dyn.tertiary, baseTokens.auroraColors.last()),
+        )
+    } else {
+        baseTokens
+    }
     val fontFamily = LocalFontFamilyOverride.current ?: FontFamily.Default
 
     val colorScheme = if (isDark) {

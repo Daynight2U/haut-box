@@ -2,6 +2,8 @@ package cn.edu.haut.hautbox.widget
 
 import android.content.Context
 import cn.edu.haut.hautbox.core.calendar.PeriodTimes
+import cn.edu.haut.hautbox.data.campus.DeadlineItem
+import cn.edu.haut.hautbox.data.campus.UtilitySummary
 import cn.edu.haut.hautbox.data.model.Course
 import org.json.JSONArray
 import org.json.JSONObject
@@ -29,6 +31,13 @@ class WidgetData private constructor(
         val start: Int,
         val end: Int,
         val weeks: Set<Int>,
+    )
+
+    data class DormSnap(
+        val roomName: String,
+        val electricKwh: Double,
+        val daysLeft: Int?,
+        val isLow: Boolean,
     )
 
     data class Occ(
@@ -182,6 +191,57 @@ class WidgetData private constructor(
                 .toString()
             ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
                 .edit().putString(KEY, payload).apply()
+        }
+
+        fun saveCampusExtras(
+            ctx: Context,
+            deadlines: List<DeadlineItem>,
+            utility: UtilitySummary,
+        ) {
+            val ddlArr = JSONArray().apply {
+                deadlines.filter { !it.done }.sortedBy { it.dueMillis }.take(3).forEach { d ->
+                    put(JSONObject().put("t", d.title).put("due", d.dueMillis))
+                }
+            }
+            val utilObj = JSONObject()
+            utility.latest?.let { rec ->
+                utilObj.put("room", rec.roomName)
+                    .put("kwh", rec.electricKwh)
+                    .put("days", utility.estimatedDaysLeft ?: -1)
+                    .put("low", utility.isLowBalance)
+            }
+            val payload = JSONObject()
+                .put("ddls", ddlArr)
+                .put("util", utilObj)
+                .toString()
+            ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                .edit().putString("campus_extras", payload).apply()
+        }
+
+        fun loadCampusExtras(ctx: Context): Pair<List<Pair<String, Long>>, DormSnap?> {
+            val raw = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString("campus_extras", null)
+                ?: return emptyList<Pair<String, Long>>() to null
+            return runCatching {
+                val o = JSONObject(raw)
+                val ddls = buildList {
+                    val arr = o.optJSONArray("ddls") ?: JSONArray()
+                    for (i in 0 until arr.length()) {
+                        val item = arr.optJSONObject(i) ?: continue
+                        val t = item.optString("t", "")
+                        if (t.isNotBlank()) add(t to item.optLong("due", 0L))
+                    }
+                }
+                val uo = o.optJSONObject("util")
+                val dorm = if (uo != null && uo.has("kwh")) {
+                    DormSnap(
+                        roomName = uo.optString("room", "宿舍电费"),
+                        electricKwh = uo.optDouble("kwh", 0.0),
+                        daysLeft = uo.optInt("days", -1).takeIf { it >= 0 },
+                        isLow = uo.optBoolean("low", false),
+                    )
+                } else null
+                ddls to dorm
+            }.getOrDefault(emptyList<Pair<String, Long>>() to null)
         }
 
         fun clear(ctx: Context) {
