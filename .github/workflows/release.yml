@@ -26,6 +26,22 @@ jobs:
       - name: Verify All Tests
         run: ./gradlew testDebugUnitTest --no-daemon
 
+      - name: Configure Release Keystore (if secrets provided)
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          if [ -n "$KEYSTORE_BASE64" ]; then
+            echo "$KEYSTORE_BASE64" | base64 --decode > haut-box-release.jks
+            printf "storeFile=haut-box-release.jks\nstorePassword=%s\nkeyAlias=%s\nkeyPassword=%s\n" \
+              "$STORE_PASSWORD" "$KEY_ALIAS" "$KEY_PASSWORD" > keystore.properties
+            echo "Official release keystore configured."
+          else
+            echo "KEYSTORE_BASE64 not set; falling back to default signing."
+          fi
+
       - name: Build Universal Release APK
         run: |
           ./gradlew assembleRelease --no-daemon
