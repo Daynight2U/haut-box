@@ -5,4 +5,12 @@
     <string name="widget_today_name">今日课表 · HAUT BOX</string>
     <string name="widget_next_desc">实时显示即将开始或正在进行的课程与教室</string>
     <string name="widget_today_desc">一览今日剩余课程与上课时间</string>
+    <string name="shortcut_today_short">今日课表</string>
+    <string name="shortcut_today_long">查看今日课程与倒计时</string>
+    <string name="shortcut_library_short">馆藏检索</string>
+    <string name="shortcut_library_long">直连河工大图书馆查书</string>
+    <string name="shortcut_dorm_short">宿舍水电</string>
+    <string name="shortcut_dorm_long">查询剩余电量与走势</string>
+    <string name="shortcut_focus_short">自习专注</string>
+    <string name="shortcut_focus_long">开启番茄钟自习计时</string>
 </resources>

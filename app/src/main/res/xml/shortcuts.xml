@@ -1,0 +1,55 @@
+<?xml version="1.0" encoding="utf-8"?>
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut
+        android:shortcutId="today"
+        android:enabled="true"
+        android:icon="@mipmap/ic_launcher"
+        android:shortcutShortLabel="@string/shortcut_today_short"
+        android:shortcutLongLabel="@string/shortcut_today_long">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:targetPackage="cn.edu.haut.hautbox"
+            android:targetClass="cn.edu.haut.hautbox.MainActivity">
+            <extra android:name="haut_shortcut" android:value="today" />
+        </intent>
+    </shortcut>
+    <shortcut
+        android:shortcutId="library"
+        android:enabled="true"
+        android:icon="@mipmap/ic_launcher"
+        android:shortcutShortLabel="@string/shortcut_library_short"
+        android:shortcutLongLabel="@string/shortcut_library_long">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:targetPackage="cn.edu.haut.hautbox"
+            android:targetClass="cn.edu.haut.hautbox.MainActivity">
+            <extra android:name="haut_shortcut" android:value="library" />
+        </intent>
+    </shortcut>
+    <shortcut
+        android:shortcutId="dorm"
+        android:enabled="true"
+        android:icon="@mipmap/ic_launcher"
+        android:shortcutShortLabel="@string/shortcut_dorm_short"
+        android:shortcutLongLabel="@string/shortcut_dorm_long">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:targetPackage="cn.edu.haut.hautbox"
+            android:targetClass="cn.edu.haut.hautbox.MainActivity">
+            <extra android:name="haut_shortcut" android:value="dorm" />
+        </intent>
+    </shortcut>
+    <shortcut
+        android:shortcutId="focus"
+        android:enabled="true"
+        android:icon="@mipmap/ic_launcher"
+        android:shortcutShortLabel="@string/shortcut_focus_short"
+        android:shortcutLongLabel="@string/shortcut_focus_long">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:targetPackage="cn.edu.haut.hautbox"
+            android:targetClass="cn.edu.haut.hautbox.MainActivity">
+            <extra android:name="haut_shortcut" android:value="focus" />
+        </intent>
+    </shortcut>
+</shortcuts>

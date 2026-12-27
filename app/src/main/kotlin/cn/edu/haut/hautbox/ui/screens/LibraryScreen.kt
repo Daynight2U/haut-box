@@ -74,6 +74,11 @@ import kotlinx.coroutines.withContext
 fun LibraryScreen(
     onBack: () -> Unit,
     initialOverview: LibraryHomeOverview? = null,
+    searchHistory: List<String> = emptyList(),
+    savedBooks: List<CatalogBook> = emptyList(),
+    onRecordSearch: (String) -> Unit = {},
+    onClearHistory: () -> Unit = {},
+    onToggleSaveBook: (CatalogBook) -> Unit = {},
 ) {
     val t = LocalHautTokens.current
     val scope = rememberCoroutineScope()
@@ -109,6 +114,7 @@ fun LibraryScreen(
             return
         }
         keyboard?.hide()
+        onRecordSearch(clean)
         query = clean
         activeKeyword = clean
         loading = true
@@ -281,6 +287,52 @@ fun LibraryScreen(
                 }
             }
 
+            // 最近搜索历史
+            if (activeKeyword == null && searchHistory.isNotEmpty()) {
+                item {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        SectionEyebrow("最近搜索")
+                        Text(
+                            text = "清空",
+                            fontSize = 11.5.sp,
+                            color = t.textTertiary,
+                            modifier = Modifier
+                                .clickable(onClick = onClearHistory)
+                                .padding(horizontal = 6.dp, vertical = 2.dp),
+                        )
+                    }
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        for (kw in searchHistory) {
+                            Box(
+                                modifier = Modifier
+                                    .clip(CircleShape)
+                                    .background(t.well)
+                                    .border(0.7.dp, t.border, CircleShape)
+                                    .clickable { executeSearch(kw, LibrarySearchField.ALL) }
+                                    .padding(horizontal = 12.dp, vertical = 5.dp),
+                            ) {
+                                Text(text = kw, fontSize = 12.sp, color = t.textSecondary)
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 离线书单收藏（无网也可在书架边查索书号）
+            if (activeKeyword == null && savedBooks.isNotEmpty()) {
+                item { SectionEyebrow("我的书单收藏（${savedBooks.size} · 离线可读索书号）") }
+                items(savedBooks, key = { "saved_${it.bibId}_${it.callNo}_${it.title}" }) { book ->
+                    CatalogBookCard(book = book, onClick = { selectedBook = book })
+                }
+            }
+
             // 热门检索词
             if (activeKeyword == null && keywords.isNotEmpty()) {
                 item {
@@ -365,8 +417,12 @@ fun LibraryScreen(
     }
 
     selectedBook?.let { book ->
+        val bookKey = book.bibId.ifBlank { "${book.title}::${book.callNo}" }
+        val isSaved = savedBooks.any { it.bibId.ifBlank { "${it.title}::${it.callNo}" } == bookKey }
         BookHoldingsSheet(
             book = book,
+            isSaved = isSaved,
+            onToggleSave = { onToggleSaveBook(book) },
             onDismiss = { selectedBook = null },
         )
     }
@@ -453,6 +509,8 @@ private fun CatalogBookCard(
 @Composable
 private fun BookHoldingsSheet(
     book: CatalogBook,
+    isSaved: Boolean,
+    onToggleSave: () -> Unit,
     onDismiss: () -> Unit,
 ) {
     val t = LocalHautTokens.current
@@ -481,12 +539,25 @@ private fun BookHoldingsSheet(
                 .padding(horizontal = 22.dp)
                 .padding(bottom = 28.dp),
         ) {
-            Text(
-                text = book.title,
-                fontSize = 18.5.sp,
-                fontWeight = FontWeight.Bold,
-                color = t.textPrimary,
-            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.Top,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Text(
+                    text = book.title,
+                    fontSize = 18.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = t.textPrimary,
+                    modifier = Modifier.weight(1f),
+                )
+                GlassPillButton(
+                    label = if (isSaved) "已收藏" else "收藏书单",
+                    accent = isSaved,
+                    showArrow = false,
+                    onClick = onToggleSave,
+                )
+            }
             if (book.bibliography.isNotBlank()) {
                 Spacer(modifier = Modifier.height(4.dp))
                 Text(text = book.bibliography, fontSize = 12.5.sp, color = t.textSecondary)

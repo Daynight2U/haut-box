@@ -25,14 +25,19 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -49,6 +54,8 @@ import androidx.compose.ui.unit.sp
 import cn.edu.haut.hautbox.core.calendar.PeriodTimes
 import cn.edu.haut.hautbox.core.calendar.TermCalendar
 import cn.edu.haut.hautbox.data.campus.CampusDirectory
+import cn.edu.haut.hautbox.data.campus.DeadlineStore
+import cn.edu.haut.hautbox.data.campus.DeadlineUrgency
 import cn.edu.haut.hautbox.data.campus.FocusAnalyzer
 import cn.edu.haut.hautbox.data.campus.WanxiaoUtilityClient
 import cn.edu.haut.hautbox.data.model.Course
@@ -58,11 +65,13 @@ import cn.edu.haut.hautbox.ui.components.EmptyStateCard
 import cn.edu.haut.hautbox.ui.components.GlassCard
 import cn.edu.haut.hautbox.ui.components.GlassIconButton
 import cn.edu.haut.hautbox.ui.components.PageTopPadding
+import cn.edu.haut.hautbox.ui.components.PrimaryGradientButton
 import cn.edu.haut.hautbox.ui.components.SectionEyebrow
 import cn.edu.haut.hautbox.ui.icons.HautIcons
 import cn.edu.haut.hautbox.ui.theme.HautTokens
 import cn.edu.haut.hautbox.ui.theme.LocalHautTokens
 import cn.edu.haut.hautbox.wifi.WifiGuardState
+import kotlinx.coroutines.launch
 import java.time.Instant
 import java.time.LocalDate
 import java.time.LocalDateTime
@@ -84,14 +93,23 @@ fun TodayScreen(
     onOpenFocus: () -> Unit,
     onOpenGuide: () -> Unit,
     onOpenWifi: () -> Unit,
+    onStartFocusForCourse: (String) -> Unit = {},
+    onOpenDeadlines: () -> Unit = {},
+    onToggleDeadlineDone: (String) -> Unit = {},
     nowDate: LocalDate = LocalDate.now(),
     nowTime: LocalTime = LocalTime.now(),
 ) {
     val t = LocalHautTokens.current
     val haptic = LocalHapticFeedback.current
+    val scope = rememberCoroutineScope()
     var selectedDateEpoch by rememberSaveable(nowDate) { mutableLongStateOf(nowDate.toEpochDay()) }
     val selectedDate = LocalDate.ofEpochDay(selectedDateEpoch)
     val dateRibbonState = rememberLazyListState()
+    var quickCourse by remember { mutableStateOf<Course?>(null) }
+
+    LaunchedEffect(Unit) {
+        dateRibbonState.scrollToItem(1)
+    }
 
     val term = state.activeTerm ?: TermCalendar.currentTerm(nowDate)
     val dateWindow = remember(nowDate) { (-3L..10L).map { nowDate.plusDays(it) } }
@@ -166,6 +184,7 @@ fun TodayScreen(
                     onClick = {
                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         selectedDateEpoch = nowDate.toEpochDay()
+                        scope.launch { dateRibbonState.animateScrollToItem(1) }
                     },
                     shape = CircleShape,
                     color = t.primary.copy(alpha = 0.16f),
@@ -312,6 +331,7 @@ fun TodayScreen(
                                         periods = state.periods,
                                         accent = accent,
                                         isSkipped = false,
+                                        onClick = { quickCourse = c },
                                         onToggleSkip = { onToggleSkip(selectedDate, c) },
                                     )
                                 }
@@ -336,7 +356,85 @@ fun TodayScreen(
                                                 periods = state.periods,
                                                 accent = t.textTertiary,
                                                 isSkipped = true,
+                                                onClick = { quickCourse = c },
                                                 onToggleSkip = { onToggleSkip(selectedDate, c) },
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // 2.5 近期 DDL 紧迫提醒（有待完成 DDL 时显示）
+                val pendingDdls = state.deadlines.filter { !it.done }.sortedBy { it.dueMillis }
+                if (pendingDdls.isNotEmpty()) {
+                    val nowMs = LocalDateTime.of(nowDate, nowTime).atZone(ZoneId.systemDefault()).toInstant().toEpochMilli()
+                    item {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            SectionEyebrow("近期 DDL（${pendingDdls.size}）")
+                            TextButton(onClick = onOpenDeadlines, contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)) {
+                                Text("全部 ›", fontSize = 12.sp, color = t.primary)
+                            }
+                        }
+                        GlassCard(radius = 20.dp, padding = PaddingValues(horizontal = 14.dp, vertical = 10.dp)) {
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                for (d in pendingDdls.take(2)) {
+                                    val urg = DeadlineStore.urgencyOf(d, nowMs)
+                                    val badgeColor = when (urg) {
+                                        DeadlineUrgency.OVERDUE, DeadlineUrgency.CRITICAL -> t.danger
+                                        DeadlineUrgency.SOON -> t.warning
+                                        else -> t.primary
+                                    }
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(20.dp)
+                                                .clip(CircleShape)
+                                                .border(1.5.dp, badgeColor, CircleShape)
+                                                .clickable {
+                                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                    onToggleDeadlineDone(d.id)
+                                                },
+                                        )
+                                        Spacer(modifier = Modifier.width(10.dp))
+                                        Column(
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .clickable { onOpenDeadlines() },
+                                        ) {
+                                            Text(
+                                                text = d.title,
+                                                fontSize = 13.5.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = t.textPrimary,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                            d.courseName?.let { cn ->
+                                                Text(text = cn, fontSize = 11.sp, color = t.textTertiary, maxLines = 1)
+                                            }
+                                        }
+                                        Spacer(modifier = Modifier.width(8.dp))
+                                        Box(
+                                            modifier = Modifier
+                                                .clip(CircleShape)
+                                                .background(badgeColor.copy(alpha = if (t.isDark) 0.18f else 0.12f))
+                                                .padding(horizontal = 8.dp, vertical = 3.dp),
+                                        ) {
+                                            Text(
+                                                text = DeadlineStore.formatCountdown(d.dueMillis, nowMs),
+                                                fontSize = 10.5.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = badgeColor,
                                             )
                                         }
                                     }
@@ -459,6 +557,23 @@ fun TodayScreen(
                 item { Spacer(modifier = Modifier.navigationBarsPadding()) }
             }
         }
+    }
+
+    quickCourse?.let { course ->
+        TodayCourseQuickSheet(
+            course = course,
+            periods = state.periods,
+            isSkipped = state.isSkippedOn(selectedDate, course.id),
+            onStartFocus = {
+                quickCourse = null
+                onStartFocusForCourse(course.name)
+            },
+            onToggleSkip = {
+                quickCourse = null
+                onToggleSkip(selectedDate, course)
+            },
+            onDismiss = { quickCourse = null },
+        )
     }
 }
 
@@ -595,6 +710,7 @@ private fun TodayCourseRow(
     periods: List<Pair<String, String>>,
     accent: Color,
     isSkipped: Boolean,
+    onClick: () -> Unit,
     onToggleSkip: () -> Unit,
 ) {
     val t = LocalHautTokens.current
@@ -602,7 +718,11 @@ private fun TodayCourseRow(
     val eTime = periods.getOrNull(course.endPeriod - 1)?.second ?: "--:--"
 
     Row(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .clickable(onClick = onClick)
+            .padding(vertical = 2.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(modifier = Modifier.width(48.dp)) {
@@ -659,6 +779,69 @@ private fun TodayCourseRow(
                 color = if (isSkipped) t.primary else t.textSecondary,
                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
             )
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun TodayCourseQuickSheet(
+    course: Course,
+    periods: List<Pair<String, String>>,
+    isSkipped: Boolean,
+    onStartFocus: () -> Unit,
+    onToggleSkip: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val t = LocalHautTokens.current
+    val sTime = periods.getOrNull(course.startPeriod - 1)?.first ?: "--:--"
+    val eTime = periods.getOrNull(course.endPeriod - 1)?.second ?: "--:--"
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        containerColor = if (t.isDark) Color(0xFF10192E) else Color(0xFFFDFEFF),
+        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 22.dp)
+                .padding(bottom = 28.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Text(text = course.name, fontSize = 19.sp, fontWeight = FontWeight.Bold, color = t.textPrimary)
+            Text(
+                text = listOfNotNull(
+                    "第${course.startPeriod}-${course.endPeriod}节 ($sTime - $eTime)",
+                    course.room,
+                    course.teacher,
+                    course.rawWeeks,
+                ).joinToString(" · "),
+                fontSize = 12.5.sp,
+                lineHeight = 18.sp,
+                color = t.textSecondary,
+            )
+            Spacer(modifier = Modifier.height(6.dp))
+            PrimaryGradientButton(
+                label = "以此课程开始专注",
+                height = 46.dp,
+                onClick = onStartFocus,
+            )
+            Surface(
+                onClick = onToggleSkip,
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(14.dp),
+                color = if (isSkipped) t.primary.copy(alpha = 0.14f) else t.well,
+            ) {
+                Box(modifier = Modifier.padding(vertical = 12.dp), contentAlignment = Alignment.Center) {
+                    Text(
+                        text = if (isSkipped) "恢复当日上课" else "标记当日停课一次",
+                        fontSize = 13.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = if (isSkipped) t.primary else t.textPrimary,
+                    )
+                }
+            }
         }
     }
 }

@@ -45,6 +45,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import cn.edu.haut.hautbox.data.campus.GpaSimulator
 import cn.edu.haut.hautbox.data.campus.PlannedCourse
+import cn.edu.haut.hautbox.data.model.Course
 import cn.edu.haut.hautbox.data.model.GradeSummary
 import cn.edu.haut.hautbox.data.model.Term
 import cn.edu.haut.hautbox.data.store.AppUiState
@@ -158,8 +159,11 @@ fun AcademicScreen(
     }
 
     if (showSimulator) {
+        val gradedNames = remember(allGrades) { allGrades.map { it.name.trim() }.toSet() }
         GpaSimulatorSheet(
             baseSummary = baseSummary,
+            currentScheduleCourses = state.schedule?.courses.orEmpty(),
+            gradedCourseNames = gradedNames,
             onDismiss = { showSimulator = false },
         )
     }
@@ -169,6 +173,8 @@ fun AcademicScreen(
 @Composable
 private fun GpaSimulatorSheet(
     baseSummary: GradeSummary,
+    currentScheduleCourses: List<Course>,
+    gradedCourseNames: Set<String>,
     onDismiss: () -> Unit,
 ) {
     val t = LocalHautTokens.current
@@ -243,17 +249,39 @@ private fun GpaSimulatorSheet(
                 }
             }
 
+            val importable = remember(currentScheduleCourses, gradedCourseNames) {
+                currentScheduleCourses
+                    .distinctBy { it.name.trim() }
+                    .filter { it.name.trim() !in gradedCourseNames }
+                    .take(10)
+            }
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(text = "模拟新修课程", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = t.textSecondary)
-                TextButton(onClick = {
-                    val idx = plannedList.size + 1
-                    plannedList = plannedList + PlannedCourse("p-$idx-${System.currentTimeMillis()}", "新修课程 $idx", 2.0, 88)
-                }) {
-                    Text(text = "+ 加一门", fontSize = 12.5.sp, color = t.primary)
+                Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                    if (importable.isNotEmpty()) {
+                        TextButton(onClick = {
+                            plannedList = importable.mapIndexed { idx, c ->
+                                PlannedCourse(
+                                    id = "imp-$idx-${c.id}",
+                                    name = c.name,
+                                    credits = c.credits?.toDoubleOrNull()?.coerceIn(0.5, 10.0) ?: 2.0,
+                                    expectedScore = 88,
+                                )
+                            }
+                        }) {
+                            Text(text = "导入在修课(${importable.size})", fontSize = 12.sp, color = t.secondary)
+                        }
+                    }
+                    TextButton(onClick = {
+                        val idx = plannedList.size + 1
+                        plannedList = plannedList + PlannedCourse("p-$idx-${System.currentTimeMillis()}", "新修课程 $idx", 2.0, 88)
+                    }) {
+                        Text(text = "+ 加一门", fontSize = 12.5.sp, color = t.primary)
+                    }
                 }
             }
 

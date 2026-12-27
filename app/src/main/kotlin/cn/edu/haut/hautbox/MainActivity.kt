@@ -52,7 +52,6 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -78,6 +77,7 @@ import cn.edu.haut.hautbox.ui.icons.HautIcons
 import cn.edu.haut.hautbox.ui.screens.AcademicScreen
 import cn.edu.haut.hautbox.ui.screens.CampusGuideScreen
 import cn.edu.haut.hautbox.ui.screens.CampusHubScreen
+import cn.edu.haut.hautbox.ui.screens.DeadlineScreen
 import cn.edu.haut.hautbox.ui.screens.DormUtilityScreen
 import cn.edu.haut.hautbox.ui.screens.FocusTimerScreen
 import cn.edu.haut.hautbox.ui.screens.LibraryScreen
@@ -92,6 +92,7 @@ import cn.edu.haut.hautbox.ui.theme.LocalHautTokens
 import cn.edu.haut.hautbox.wifi.WifiAuthService
 import cn.edu.haut.hautbox.wifi.WifiGuardState
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import java.io.File
 import java.time.LocalDateTime
@@ -105,20 +106,51 @@ private enum class SubRoute {
     DORM,
     FOCUS,
     GUIDE,
+    DEADLINES,
 }
 
 class MainActivity : ComponentActivity() {
 
+    private val pendingShortcut = MutableStateFlow<String?>(null)
+    private val pendingImportFeedback = MutableStateFlow<String?>(null)
+
     private val notifPermissionLauncher =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { }
+
+    private val importBackupLauncher =
+        registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+            if (uri == null) return@registerForActivityResult
+            val repo = (application as HautBoxApp).repository
+            runCatching {
+                contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }
+                    ?: error("无法读取所选文件")
+            }.onSuccess { raw ->
+                val msg = repo.importBackupJson(raw).fold(
+                    onSuccess = { it },
+                    onFailure = { "恢复失败：${it.message ?: "文件格式无效"}" },
+                )
+                pendingImportFeedback.value = msg
+            }.onFailure {
+                pendingImportFeedback.value = "读取备份失败：${it.message ?: "未知错误"}"
+            }
+        }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        intent.getStringExtra("haut_shortcut")?.let { pendingShortcut.value = it }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val repo = (application as HautBoxApp).repository
+        intent?.getStringExtra("haut_shortcut")?.let { pendingShortcut.value = it }
 
         setContent {
             val state by repo.state.collectAsState()
             val wifiGuard by WifiAuthService.state.collectAsState()
+            val shortcut by pendingShortcut.collectAsState()
+            val importMsg by pendingImportFeedback.collectAsState()
             val systemDark = isSystemInDarkTheme()
             val isDark = when (state.themeSetting) {
                 ThemeSetting.SYSTEM -> systemDark
@@ -154,9 +186,16 @@ class MainActivity : ComponentActivity() {
                         state = state,
                         wifiGuard = wifiGuard,
                         repo = repo,
+                        pendingShortcut = shortcut,
+                        onShortcutConsumed = { pendingShortcut.value = null },
+                        externalMessage = importMsg,
+                        onExternalMessageConsumed = { pendingImportFeedback.value = null },
                         onRequestNotificationPermission = ::requestNotificationsIfNeeded,
                         onShowToast = { msg -> Toast.makeText(this, msg, Toast.LENGTH_SHORT).show() },
                         onOpenBatterySettings = { repo.openBatteryOptimizationSettings(this) },
+                        onRequestImportBackup = {
+                            importBackupLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
+                        },
                     )
                 }
             }
@@ -181,9 +220,14 @@ fun HautMainShell(
     state: AppUiState,
     wifiGuard: WifiGuardState,
     repo: HautRepository,
+    pendingShortcut: String? = null,
+    onShortcutConsumed: () -> Unit = {},
+    externalMessage: String? = null,
+    onExternalMessageConsumed: () -> Unit = {},
     onRequestNotificationPermission: () -> Unit,
     onShowToast: (String) -> Unit,
     onOpenBatterySettings: () -> Unit,
+    onRequestImportBackup: () -> Unit = {},
 ) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -207,8 +251,14 @@ fun HautMainShell(
         nowDateTime.atZone(ZoneId.systemDefault()).toInstant().toEpochMilli()
     }
 
-    // 跨页面共享专注计时器，倒计时结束自动入库（不因切换页面中断）
-    val focusTimer = remember { FocusTimerController() }
+    // 跨页面且抗进程回收的挂钟专注计时器
+    val focusTimer = remember {
+        FocusTimerController(
+            onPersist = { snap -> repo.saveFocusTimerSnapshot(snap) },
+        ).also { ctrl ->
+            repo.loadFocusTimerSnapshot()?.let { ctrl.restore(it) }
+        }
+    }
 
     val navItems = remember {
         listOf(
@@ -239,6 +289,26 @@ fun HautMainShell(
                 duration = SnackbarDuration.Short,
             )
             if (res == SnackbarResult.ActionPerformed) onUndo()
+        }
+    }
+
+    // 处理桌面长按快捷方式
+    LaunchedEffect(pendingShortcut) {
+        when (pendingShortcut) {
+            "today" -> { tabIndex = 0; setSubRoute(SubRoute.NONE) }
+            "library" -> setSubRoute(SubRoute.LIBRARY)
+            "dorm" -> setSubRoute(SubRoute.DORM)
+            "focus" -> setSubRoute(SubRoute.FOCUS)
+            "deadlines" -> setSubRoute(SubRoute.DEADLINES)
+        }
+        if (pendingShortcut != null) onShortcutConsumed()
+    }
+
+    // 展示来自文件导入等的提示
+    LaunchedEffect(externalMessage) {
+        if (externalMessage != null) {
+            showMessage(externalMessage)
+            onExternalMessageConsumed()
         }
     }
 
@@ -274,6 +344,8 @@ fun HautMainShell(
                 data = data,
                 periods = currentState.periods,
                 termStartOverride = currentState.termStartOverride,
+                exams = currentState.exams,
+                deadlines = currentState.deadlines,
             )
             val exportDir = File(ctx.cacheDir, "exports").apply { mkdirs() }
             val file = File(exportDir, "haut-schedule.ics")
@@ -282,12 +354,31 @@ fun HautMainShell(
             val intent = Intent(Intent.ACTION_SEND).apply {
                 type = "text/calendar"
                 putExtra(Intent.EXTRA_STREAM, uri)
-                putExtra(Intent.EXTRA_SUBJECT, "HAUT BOX 学期课表")
+                putExtra(Intent.EXTRA_SUBJECT, "HAUT BOX 学期课表（含考试与DDL）")
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             }
             ctx.startActivity(Intent.createChooser(intent, "导出或导入到系统日历 (.ics)"))
         }.onFailure {
             showMessage("导出 .ics 失败：${it.message ?: "未知错误"}")
+        }
+    }
+
+    fun exportBackup() {
+        runCatching {
+            val json = repo.exportBackupJson()
+            val exportDir = File(ctx.cacheDir, "exports").apply { mkdirs() }
+            val file = File(exportDir, "haut-box-backup.json")
+            file.writeText(json, Charsets.UTF_8)
+            val uri = FileProvider.getUriForFile(ctx, "${ctx.packageName}.fileprovider", file)
+            val intent = Intent(Intent.ACTION_SEND).apply {
+                type = "application/json"
+                putExtra(Intent.EXTRA_STREAM, uri)
+                putExtra(Intent.EXTRA_SUBJECT, "HAUT BOX 本地备份")
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            ctx.startActivity(Intent.createChooser(intent, "保存或发送本地备份 (.json)"))
+        }.onFailure {
+            showMessage("导出备份失败：${it.message ?: "未知错误"}")
         }
     }
 
@@ -354,6 +445,17 @@ fun HautMainShell(
 
                     SubRoute.LIBRARY -> LibraryScreen(
                         onBack = { setSubRoute(SubRoute.NONE) },
+                        searchHistory = state.librarySearchHistory,
+                        savedBooks = state.savedBooks,
+                        onRecordSearch = { repo.recordLibrarySearch(it) },
+                        onClearHistory = {
+                            repo.clearLibrarySearchHistory()
+                            showMessage("已清空馆藏搜索历史")
+                        },
+                        onToggleSaveBook = { book ->
+                            val saved = repo.toggleSaveBook(book)
+                            showMessage(if (saved) "已收藏《${book.title}》到离线书单" else "已移出收藏书单")
+                        },
                     )
 
                     SubRoute.DORM -> DormUtilityScreen(
@@ -399,6 +501,32 @@ fun HautMainShell(
                         nowDate = nowDateTime.toLocalDate(),
                     )
 
+                    SubRoute.DEADLINES -> DeadlineScreen(
+                        state = state,
+                        onBack = { setSubRoute(SubRoute.NONE) },
+                        onAddDeadline = { title, course, due, note ->
+                            repo.addDeadline(title, course, due, note)
+                            showMessage("已添加 DDL：$title")
+                        },
+                        onToggleDone = { id ->
+                            val toggled = repo.toggleDeadlineDone(id)
+                            if (toggled != null && toggled.done) {
+                                showUndoMessage("已完成「${toggled.title}」") {
+                                    repo.toggleDeadlineDone(id)
+                                }
+                            }
+                        },
+                        onRemove = { id ->
+                            val removed = repo.removeDeadline(id)
+                            if (removed != null) {
+                                showUndoMessage("已删除「${removed.title}」") {
+                                    repo.restoreDeadline(removed)
+                                }
+                            }
+                        },
+                        nowMillis = nowMillis,
+                    )
+
                     SubRoute.NONE -> {
                         Box(modifier = Modifier.fillMaxSize()) {
                             Crossfade(targetState = tabIndex, label = "mainTabs") { idx ->
@@ -427,6 +555,20 @@ fun HautMainShell(
                                         onOpenFocus = { setSubRoute(SubRoute.FOCUS) },
                                         onOpenGuide = { setSubRoute(SubRoute.GUIDE) },
                                         onOpenWifi = { setSubRoute(SubRoute.WIFI) },
+                                        onStartFocusForCourse = { name ->
+                                            focusTimer.updateCourse(name)
+                                            if (!focusTimer.isRunning) focusTimer.start()
+                                            setSubRoute(SubRoute.FOCUS)
+                                        },
+                                        onOpenDeadlines = { setSubRoute(SubRoute.DEADLINES) },
+                                        onToggleDeadlineDone = { id ->
+                                            val toggled = repo.toggleDeadlineDone(id)
+                                            if (toggled != null && toggled.done) {
+                                                showUndoMessage("已完成「${toggled.title}」") {
+                                                    repo.toggleDeadlineDone(id)
+                                                }
+                                            }
+                                        },
                                         nowDate = nowDateTime.toLocalDate(),
                                         nowTime = nowDateTime.toLocalTime(),
                                     )
@@ -507,7 +649,10 @@ fun HautMainShell(
                                         onOpenDorm = { setSubRoute(SubRoute.DORM) },
                                         onOpenFocus = { setSubRoute(SubRoute.FOCUS) },
                                         onOpenGuide = { setSubRoute(SubRoute.GUIDE) },
+                                        onOpenDeadlines = { setSubRoute(SubRoute.DEADLINES) },
                                         onExportIcs = { exportIcs(state) },
+                                        onExportBackup = ::exportBackup,
+                                        onImportBackup = onRequestImportBackup,
                                         onQuickWifiAuth = {
                                             if (state.wifiUser.isBlank() || state.wifiPass.isBlank()) {
                                                 setSubRoute(SubRoute.WIFI)
@@ -541,7 +686,6 @@ fun HautMainShell(
                                 }
                             }
 
-                            // 专注进行中的悬浮回归胶囊（仅当已开启计时且当前不在专注页时出现）
                             AnimatedVisibility(
                                 visible = focusTimer.isActive,
                                 enter = slideInVertically { it } + fadeIn(),

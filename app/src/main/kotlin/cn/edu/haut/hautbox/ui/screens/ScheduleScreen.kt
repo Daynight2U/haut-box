@@ -10,6 +10,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -37,6 +38,7 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -124,6 +126,7 @@ fun ScheduleScreen(
     var showWeekPicker by remember { mutableStateOf(false) }
     var showTermPicker by remember { mutableStateOf(false) }
     var showAddSheet by remember { mutableStateOf(false) }
+    var prefillSlot by remember { mutableStateOf<Triple<Int, Int, Int>?>(null) }
     var showShareSheet by remember { mutableStateOf(false) }
     var detailCourse by remember { mutableStateOf<Course?>(null) }
     var editingCourse by remember { mutableStateOf<Course?>(null) }
@@ -300,6 +303,11 @@ fun ScheduleScreen(
                                 nowTime = nowTime,
                                 isSkipped = { d, cid -> state.isSkippedOn(d, cid) },
                                 onCourseTap = { detailCourse = it },
+                                onEmptySlotTap = { d, s, e ->
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    prefillSlot = Triple(d, s, e)
+                                    showAddSheet = true
+                                },
                             )
                         }
                     }
@@ -468,21 +476,26 @@ fun ScheduleScreen(
     }
 
     if (showAddSheet) {
+        val slot = prefillSlot
         EditOrAddCourseSheet(
-            title = "添加自定义课程",
+            title = if (slot != null) "在 ${PeriodTimes.weekFull[slot.first - 1]} 第${slot.second}-${slot.third}节添加" else "添加自定义课程",
             initialName = "",
             initialRoom = "",
             initialTeacher = "",
-            initialDay = 1,
-            initialStart = 1,
-            initialEnd = 2,
+            initialDay = slot?.first ?: 1,
+            initialStart = slot?.second ?: 1,
+            initialEnd = slot?.third ?: 2,
             initialWeeks = "1-16周",
             buttonLabel = "保存到课表",
             onConfirm = { n, r, tc, d, s, e, wSet, rw ->
                 onAddCustomCourse(n, r, tc, d, s, e, wSet, rw)
                 showAddSheet = false
+                prefillSlot = null
             },
-            onDismiss = { showAddSheet = false },
+            onDismiss = {
+                showAddSheet = false
+                prefillSlot = null
+            },
         )
     }
 
@@ -533,6 +546,7 @@ private fun TimetableGrid(
     nowTime: LocalTime,
     isSkipped: (LocalDate, String) -> Boolean,
     onCourseTap: (Course) -> Unit,
+    onEmptySlotTap: (day: Int, startPeriod: Int, endPeriod: Int) -> Unit = { _, _, _ -> },
 ) {
     val t = LocalHautTokens.current
     val totalPeriods = PeriodTimes.count
@@ -613,7 +627,32 @@ private fun TimetableGrid(
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(gridH),
+                        .height(gridH)
+                        .pointerInput(dayCount, rowH, dayW) {
+                            val timeColPx = timeColW.toPx()
+                            val dayWPx = dayW.toPx()
+                            val rowHPx = rowH.toPx()
+                            val bandHPx = bandH.toPx()
+                            detectTapGestures { offset ->
+                                val x = offset.x - timeColPx
+                                if (x < 0f || dayWPx <= 0f) return@detectTapGestures
+                                val day = (x / dayWPx).toInt() + 1
+                                if (day !in 1..dayCount) return@detectTapGestures
+                                val y = offset.y
+                                val adjY = when {
+                                    y < bandAfter1 * rowHPx -> y
+                                    y < bandAfter1 * rowHPx + bandHPx -> return@detectTapGestures
+                                    y < bandAfter2 * rowHPx + bandHPx -> y - bandHPx
+                                    y < bandAfter2 * rowHPx + bandHPx * 2 -> return@detectTapGestures
+                                    else -> y - bandHPx * 2
+                                }
+                                val period = (adjY / rowHPx).toInt() + 1
+                                if (period !in 1..totalPeriods) return@detectTapGestures
+                                val s = ((period - 1) / 2) * 2 + 1
+                                val e = (s + 1).coerceAtMost(totalPeriods)
+                                onEmptySlotTap(day, s, e)
+                            }
+                        },
                 ) {
                     var todayCol = -1
                     if (termStart != null) {
@@ -911,14 +950,53 @@ private fun MasterCoursesAndPracticalView(
     onSchedulePractical: (PracticalCourse) -> Unit,
 ) {
     val t = LocalHautTokens.current
+    var search by rememberSaveable { mutableStateOf("") }
+    val q = search.trim()
+    val filteredPracticals = remember(practicals, q) {
+        if (q.isEmpty()) practicals
+        else practicals.filter {
+            it.name.contains(q, true) || it.teacher.orEmpty().contains(q, true)
+        }
+    }
+    val filteredCourses = remember(courses, q) {
+        if (q.isEmpty()) courses
+        else courses.filter {
+            it.name.contains(q, true) || it.teacher.orEmpty().contains(q, true) || it.room.orEmpty().contains(q, true)
+        }
+    }
+
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 4.dp, bottom = 112.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        if (practicals.isNotEmpty()) {
-            item { SectionEyebrow("待排实践与线上课（${practicals.size}）") }
-            items(practicals) { p ->
+        item {
+            OutlinedTextField(
+                value = search,
+                onValueChange = { search = it },
+                modifier = Modifier.fillMaxWidth(),
+                singleLine = true,
+                placeholder = { Text("搜索课程名、教师或教室", fontSize = 12.5.sp) },
+                leadingIcon = { Icon(HautIcons.Search, null, tint = t.textTertiary, modifier = Modifier.size(16.dp)) },
+                trailingIcon = {
+                    if (search.isNotEmpty()) {
+                        androidx.compose.material3.IconButton(onClick = { search = "" }) {
+                            Icon(HautIcons.Close, "清除", tint = t.textTertiary, modifier = Modifier.size(15.dp))
+                        }
+                    }
+                },
+                shape = RoundedCornerShape(14.dp),
+                colors = androidx.compose.material3.OutlinedTextFieldDefaults.colors(
+                    focusedBorderColor = t.primary,
+                    unfocusedBorderColor = t.border,
+                    focusedTextColor = t.textPrimary,
+                    unfocusedTextColor = t.textPrimary,
+                ),
+            )
+        }
+        if (filteredPracticals.isNotEmpty()) {
+            item { SectionEyebrow("待排实践与线上课（${filteredPracticals.size}）") }
+            items(filteredPracticals) { p ->
                 GlassCard(radius = 18.dp, padding = PaddingValues(14.dp), accentTint = t.secondary) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Column(modifier = Modifier.weight(1f)) {
@@ -949,8 +1027,8 @@ private fun MasterCoursesAndPracticalView(
             }
         }
 
-        item { SectionEyebrow("全学期已排课程时段（${courses.size}）") }
-        items(courses.sortedWith(compareBy<Course> { it.day }.thenBy { it.startPeriod })) { c ->
+        item { SectionEyebrow("全学期已排课程时段（${filteredCourses.size}）") }
+        items(filteredCourses.sortedWith(compareBy<Course> { it.day }.thenBy { it.startPeriod })) { c ->
             val accent = colorMap[c.name] ?: HautTokens.courseColor(c.name)
             val isEdited = overriddenIds.contains(c.id)
             GlassCard(

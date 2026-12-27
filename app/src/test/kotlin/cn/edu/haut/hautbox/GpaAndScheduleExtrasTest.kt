@@ -1,15 +1,23 @@
 package cn.edu.haut.hautbox
 
 import cn.edu.haut.hautbox.core.calendar.PeriodTimes
+import cn.edu.haut.hautbox.data.campus.BackupPayload
 import cn.edu.haut.hautbox.data.campus.CampusDirectory
+import cn.edu.haut.hautbox.data.campus.DeadlineItem
+import cn.edu.haut.hautbox.data.campus.DeadlineStore
+import cn.edu.haut.hautbox.data.campus.DeadlineUrgency
 import cn.edu.haut.hautbox.data.campus.FocusAnalyzer
 import cn.edu.haut.hautbox.data.campus.FocusSession
 import cn.edu.haut.hautbox.data.campus.GpaSimulator
+import cn.edu.haut.hautbox.data.campus.HautLibraryOpacClient
+import cn.edu.haut.hautbox.data.campus.LocalBackupManager
 import cn.edu.haut.hautbox.data.campus.PlannedCourse
 import cn.edu.haut.hautbox.data.campus.ScheduleExporter
+import cn.edu.haut.hautbox.data.campus.UtilityMeterRecord
 import cn.edu.haut.hautbox.data.demo.DemoData
 import cn.edu.haut.hautbox.data.model.Course
 import cn.edu.haut.hautbox.data.model.GradeSummary
+import cn.edu.haut.hautbox.data.store.CourseOverride
 import cn.edu.haut.hautbox.ui.state.FocusTimerController
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -63,9 +71,19 @@ class GpaAndScheduleExtrasTest {
         assertTrue(text.contains("第 9 周"))
         assertTrue(text.contains("HAUT BOX"))
 
-        val ics = ScheduleExporter.buildIcs(sch, PeriodTimes.defaults)
+        val ics = ScheduleExporter.buildIcs(
+            data = sch,
+            periods = PeriodTimes.defaults,
+            exams = DemoData.exams(),
+            deadlines = DeadlineStore.demoDeadlines(),
+        )
+        assertTrue(ics.contains("\r\n"))
         assertTrue(ics.contains("BEGIN:VCALENDAR"))
         assertTrue(ics.contains("BEGIN:VEVENT"))
+        assertTrue(ics.contains("BEGIN:VALARM"))
+        assertTrue(ics.contains("TRIGGER:-PT15M"))
+        assertTrue(ics.contains("[考试]"))
+        assertTrue(ics.contains("[DDL]"))
         assertTrue(ics.contains("END:VCALENDAR"))
     }
 
@@ -110,7 +128,7 @@ class GpaAndScheduleExtrasTest {
     @Test
     fun `focusTimerController tracks wall clock and real elapsed finish`() {
         var now = 1_000_000L
-        val timer = FocusTimerController { now }
+        val timer = FocusTimerController(clock = { now })
         timer.setDuration(25)
         timer.courseName = "数据结构与算法"
 
@@ -141,5 +159,72 @@ class GpaAndScheduleExtrasTest {
         timer.start()
         now += 45_000L
         assertNull(timer.finish())
+    }
+
+    @Test
+    fun `focusTimerController snapshot survives process recreation`() {
+        var now = 2_000_000L
+        val original = FocusTimerController(clock = { now })
+        original.setDuration(45)
+        original.updateCourse("操作系统原理")
+        original.start()
+        now += 10 * 60_000L
+        val snap = original.snapshot()
+
+        val restored = FocusTimerController(clock = { now })
+        restored.restore(snap)
+        assertEquals(45, restored.durationMinutes)
+        assertEquals("操作系统原理", restored.courseName)
+        assertTrue(restored.isRunning)
+        assertEquals("35:00", FocusTimerController.formatClock(restored.remainingMs()))
+
+        // 进程杀掉后时间已过结束点 -> 直接判定已完成
+        now += 36 * 60_000L
+        assertTrue(restored.isFinished())
+    }
+
+    @Test
+    fun `deadlineStore formats urgency and round-trips json`() {
+        val base = 1_762_220_000_000L
+        val urgent = DeadlineItem("d1", "红黑树实验", "数据结构", base + 5 * 3_600_000L, false, "交截图")
+        val overdue = DeadlineItem("d2", "旧作业", null, base - 2 * 3_600_000L, false)
+        assertEquals(DeadlineUrgency.CRITICAL, DeadlineStore.urgencyOf(urgent, base))
+        assertEquals("剩 5 小时", DeadlineStore.formatCountdown(urgent.dueMillis, base))
+        assertEquals(DeadlineUrgency.OVERDUE, DeadlineStore.urgencyOf(overdue, base))
+        assertTrue(DeadlineStore.formatCountdown(overdue.dueMillis, base).contains("逾期"))
+
+        val decoded = DeadlineStore.decode(DeadlineStore.encode(listOf(urgent, overdue)))
+        assertEquals(2, decoded.size)
+        assertEquals("红黑树实验", decoded[0].title)
+        assertEquals("交截图", decoded[0].note)
+    }
+
+    @Test
+    fun `localBackupManager round-trips personal data without credentials`() {
+        val payload = BackupPayload(
+            schemaVersion = LocalBackupManager.SCHEMA_VERSION,
+            exportedAtMillis = 123456L,
+            periods = PeriodTimes.defaults,
+            termStartOverride = LocalDate.of(2026, 8, 31),
+            customCourses = listOf(Course("custom-1", "考研数学", day = 6, startPeriod = 1, endPeriod = 2, weeks = setOf(1, 2), isCustom = true)),
+            courseOverrides = mapOf("c1" to CourseOverride("c1", "数据结构（改）", "莲8-101", "王老师", 1, 3, 4, setOf(1, 3), "1,3周")),
+            skippedClassKeys = setOf("2026-11-04::c1"),
+            deadlines = DeadlineStore.demoDeadlines(1_762_220_000_000L),
+            utilityRecords = listOf(UtilityMeterRecord("u1", 1000L, "莲2-408", 55.2, 8.1)),
+            focusSessions = listOf(FocusSession("f1", "高数", 25, 2000L)),
+            savedBooks = HautLibraryOpacClient.demoBooks().take(1),
+            librarySearchHistory = listOf("数据结构", "算法导论"),
+        )
+        val json = LocalBackupManager.exportJson(payload)
+        assertFalse(json.contains("password", ignoreCase = true))
+        assertFalse(json.contains("cookie", ignoreCase = true))
+
+        val restored = LocalBackupManager.importJson(json).getOrThrow()
+        assertEquals(1, restored.customCourses.size)
+        assertEquals("数据结构（改）", restored.courseOverrides["c1"]?.name)
+        assertEquals(setOf("2026-11-04::c1"), restored.skippedClassKeys)
+        assertEquals(3, restored.deadlines.size)
+        assertEquals(1, restored.savedBooks.size)
+        assertEquals(listOf("数据结构", "算法导论"), restored.librarySearchHistory)
     }
 }

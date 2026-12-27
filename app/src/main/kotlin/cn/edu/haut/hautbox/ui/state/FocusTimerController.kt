@@ -6,20 +6,33 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 
+data class FocusTimerSnapshot(
+    val durationMinutes: Int,
+    val courseName: String,
+    val endAtMillis: Long?,
+    val pausedRemainingMs: Long,
+)
+
 /**
  * 基于挂钟时间（结束时刻戳）的番茄钟控制器。
  *
- * - 不依赖逐秒 delay 累减，因此不会漂移，也不会因离开页面 / 重组而丢失进度；
+ * - 不依赖逐秒 delay 累减，因此不会漂移，也不会因离开页面 / 进程被回收而丢失进度；
  * - 由 MainShell 持有，专注页、悬浮胶囊与自动完成逻辑共享同一份状态；
- * - 时钟可注入，方便纯 JVM 单测。
+ * - 时钟与持久化回调可注入，方便纯 JVM 单测。
  */
 class FocusTimerController(
     private val clock: () -> Long = System::currentTimeMillis,
+    private val onPersist: ((FocusTimerSnapshot) -> Unit)? = null,
 ) {
     var durationMinutes by mutableIntStateOf(25)
         private set
 
-    var courseName by mutableStateOf(FREE_STUDY)
+    private var _courseName by mutableStateOf(FREE_STUDY)
+    var courseName: String
+        get() = _courseName
+        set(value) {
+            updateCourse(value)
+        }
 
     /** 运行中时为预计结束时刻；暂停 / 未开始为 null */
     var endAtMillis by mutableStateOf<Long?>(null)
@@ -38,6 +51,32 @@ class FocusTimerController(
 
     fun now(): Long = clock()
 
+    fun snapshot(): FocusTimerSnapshot = FocusTimerSnapshot(
+        durationMinutes = durationMinutes,
+        courseName = _courseName,
+        endAtMillis = endAtMillis,
+        pausedRemainingMs = pausedRemainingMs,
+    )
+
+    fun restore(snap: FocusTimerSnapshot) {
+        val dur = snap.durationMinutes.coerceIn(1, 180)
+        durationMinutes = dur
+        _courseName = snap.courseName.ifBlank { FREE_STUDY }
+        pausedRemainingMs = snap.pausedRemainingMs.coerceIn(0L, dur * MINUTE)
+        endAtMillis = snap.endAtMillis
+    }
+
+    private fun persist() {
+        onPersist?.invoke(snapshot())
+    }
+
+    fun updateCourse(name: String) {
+        val clean = name.ifBlank { FREE_STUDY }
+        if (_courseName == clean) return
+        _courseName = clean
+        persist()
+    }
+
     fun remainingMs(now: Long = clock()): Long =
         endAtMillis?.let { (it - now).coerceAtLeast(0L) } ?: pausedRemainingMs
 
@@ -50,18 +89,21 @@ class FocusTimerController(
         if (isRunning) return
         durationMinutes = minutes.coerceIn(1, 180)
         pausedRemainingMs = durationMinutes * MINUTE
+        persist()
     }
 
     fun start(now: Long = clock()) {
         if (isRunning) return
         if (pausedRemainingMs <= 0L) pausedRemainingMs = totalMs
         endAtMillis = now + pausedRemainingMs
+        persist()
     }
 
     fun pause(now: Long = clock()) {
         val end = endAtMillis ?: return
         pausedRemainingMs = (end - now).coerceAtLeast(0L)
         endAtMillis = null
+        persist()
     }
 
     fun toggle(now: Long = clock()) = if (isRunning) pause(now) else start(now)
@@ -69,6 +111,7 @@ class FocusTimerController(
     fun reset() {
         endAtMillis = null
         pausedRemainingMs = totalMs
+        persist()
     }
 
     fun isFinished(now: Long = clock()): Boolean = isRunning && remainingMs(now) == 0L

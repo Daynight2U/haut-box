@@ -44,4 +44,42 @@ class WidgetDataTest {
         assertEquals(65, upcoming[0].remainMinutes(now))
         assertEquals(85, upcoming[1].minutesTo(now))
     }
+
+    @Test
+    fun skippedKeysExcludeOnlyTargetDateAndKeepOtherDays() {
+        val json = """
+            {
+              "student": "张同学",
+              "term": "2026-2027 第一学期",
+              "termStart": "2026-08-31",
+              "skipped": ["2026-08-31::c1"],
+              "periods": [["08:30","09:15"],["09:20","10:05"],["10:25","11:10"],["11:15","12:00"]],
+              "courses": [
+                {"id":"c1","n":"数据结构","r":"莲4-214","d":1,"s":1,"e":2,"w":[1,2]},
+                {"id":"c2","n":"高等数学","r":"莲8-311","d":1,"s":3,"e":4,"w":[1,2]}
+              ]
+            }
+        """.trimIndent()
+
+        val data = WidgetData.parse(json)
+        val week1Monday = Calendar.getInstance().apply {
+            set(2026, Calendar.AUGUST, 31, 8, 0, 0)
+            set(Calendar.MILLISECOND, 0)
+        }
+        val todayW1 = data.today(week1Monday)
+        assertEquals(1, todayW1.size)
+        assertEquals("高等数学", todayW1[0].name)
+
+        val upcomingW1 = data.upcoming(week1Monday)
+        assertEquals("高等数学", upcomingW1[0].name)
+
+        // 第二周周一未停课，数据结构依然正常出现
+        val week2Monday = Calendar.getInstance().apply {
+            set(2026, Calendar.SEPTEMBER, 7, 8, 0, 0)
+            set(Calendar.MILLISECOND, 0)
+        }
+        val todayW2 = data.today(week2Monday)
+        assertEquals(2, todayW2.size)
+        assertEquals("数据结构", todayW2[0].name)
+    }
 }

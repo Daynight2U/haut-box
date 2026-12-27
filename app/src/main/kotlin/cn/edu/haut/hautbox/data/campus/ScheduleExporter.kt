@@ -2,19 +2,24 @@ package cn.edu.haut.hautbox.data.campus
 
 import cn.edu.haut.hautbox.core.calendar.PeriodTimes
 import cn.edu.haut.hautbox.core.calendar.TermCalendar
-import cn.edu.haut.hautbox.data.model.Course
+import cn.edu.haut.hautbox.data.model.ExamItem
 import cn.edu.haut.hautbox.data.model.ScheduleData
+import java.time.Instant
 import java.time.LocalDate
 import java.time.LocalTime
+import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 
 /**
- * 课表导出器：生成纯文本周课表摘要 & 标准 RFC 5545 (.ics) 日历文件，支持导入系统日历或分享给同学。
+ * 课表导出器：生成纯文本周课表摘要 & 标准 RFC 5545 (.ics) 日历文件（CRLF、含 VALARM 提醒与考试安排）。
  */
 object ScheduleExporter {
 
+    private const val CRLF = "\r\n"
+    private val SHANGHAI = ZoneId.of("Asia/Shanghai")
     private val ICS_DATE = DateTimeFormatter.ofPattern("yyyyMMdd")
     private val ICS_TIME = DateTimeFormatter.ofPattern("HHmmss")
+    private val RANGE_RE = Regex("""(\d{1,2}):(\d{2})\s*[-~至]\s*(\d{1,2}):(\d{2})""")
 
     fun buildTextSummary(data: ScheduleData, week: Int): String {
         val termLabel = data.student.termName ?: data.term?.displayLabel ?: "当前学期"
@@ -39,6 +44,9 @@ object ScheduleExporter {
         data: ScheduleData,
         periods: List<Pair<String, String>>,
         termStartOverride: LocalDate? = null,
+        exams: List<ExamItem> = emptyList(),
+        deadlines: List<DeadlineItem> = emptyList(),
+        includeAlarms: Boolean = true,
     ): String {
         val term = data.term ?: TermCalendar.currentTerm()
         val startMonday = data.student.termStart?.let {
@@ -46,12 +54,16 @@ object ScheduleExporter {
         } ?: TermCalendar.startOf(term, override = termStartOverride).first
 
         val sb = StringBuilder()
-        sb.appendLine("BEGIN:VCALENDAR")
-        sb.appendLine("VERSION:2.0")
-        sb.appendLine("PRODID:-//HAUT BOX//Timetable//ZH")
-        sb.appendLine("CALSCALE:GREGORIAN")
-        sb.appendLine("X-WR-CALNAME:HAUT BOX ${term.displayLabel}")
-        sb.appendLine("X-WR-TIMEZONE:Asia/Shanghai")
+        fun line(s: String) {
+            sb.append(s).append(CRLF)
+        }
+
+        line("BEGIN:VCALENDAR")
+        line("VERSION:2.0")
+        line("PRODID:-//HAUT BOX//Timetable//ZH")
+        line("CALSCALE:GREGORIAN")
+        line("X-WR-CALNAME:HAUT BOX ${term.displayLabel}")
+        line("X-WR-TIMEZONE:Asia/Shanghai")
 
         for (c in data.courses) {
             val startStr = periods.getOrNull(c.startPeriod - 1)?.first ?: "08:30"
@@ -63,26 +75,96 @@ object ScheduleExporter {
             for (w in activeWeeks.sorted()) {
                 val date = startMonday.plusDays(((w - 1) * 7 + (c.day - 1)).toLong())
                 val uid = "haut-${c.id}-w$w@hautbox"
-                sb.appendLine("BEGIN:VEVENT")
-                sb.appendLine("UID:$uid")
-                sb.appendLine("DTSTART;TZID=Asia/Shanghai:${date.format(ICS_DATE)}T${st.format(ICS_TIME)}")
-                sb.appendLine("DTEND;TZID=Asia/Shanghai:${date.format(ICS_DATE)}T${et.format(ICS_TIME)}")
-                sb.appendLine("SUMMARY:${escapeIcs(c.name)}")
+                line("BEGIN:VEVENT")
+                line("UID:$uid")
+                line("DTSTART;TZID=Asia/Shanghai:${date.format(ICS_DATE)}T${st.format(ICS_TIME)}")
+                line("DTEND;TZID=Asia/Shanghai:${date.format(ICS_DATE)}T${et.format(ICS_TIME)}")
+                line("SUMMARY:${escapeIcs(c.name)}")
                 if (!c.room.isNullOrBlank()) {
-                    sb.appendLine("LOCATION:${escapeIcs(c.room)}")
+                    line("LOCATION:${escapeIcs(c.room)}")
                 }
                 val desc = listOfNotNull(
                     c.teacher?.let { "教师：$it" },
                     c.rawWeeks?.let { "周次：$it" },
                 ).joinToString(" | ")
                 if (desc.isNotBlank()) {
-                    sb.appendLine("DESCRIPTION:${escapeIcs(desc)}")
+                    line("DESCRIPTION:${escapeIcs(desc)}")
                 }
-                sb.appendLine("END:VEVENT")
+                if (includeAlarms) {
+                    line("BEGIN:VALARM")
+                    line("ACTION:DISPLAY")
+                    line("DESCRIPTION:${escapeIcs("15 分钟后上课：${c.name}")}")
+                    line("TRIGGER:-PT15M")
+                    line("END:VALARM")
+                }
+                line("END:VEVENT")
             }
         }
-        sb.appendLine("END:VCALENDAR")
+
+        exams.forEachIndexed { idx, e ->
+            val startMs = e.startAtMillis ?: return@forEachIndexed
+            val startDt = Instant.ofEpochMilli(startMs).atZone(SHANGHAI).toLocalDateTime()
+            val endDt = parseExamEnd(startDt.toLocalDate(), e.time) ?: startDt.plusMinutes(120)
+            val safeEnd = if (endDt.isAfter(startDt)) endDt else startDt.plusMinutes(120)
+            val loc = listOfNotNull(
+                e.room?.takeIf { it.isNotBlank() },
+                e.seat?.takeIf { it.isNotBlank() }?.let { "座位 $it" },
+            ).joinToString(" ")
+            val desc = listOfNotNull(
+                e.mode?.takeIf { it.isNotBlank() }?.let { "形式：$it" },
+                e.time?.takeIf { it.isNotBlank() }?.let { "时间：$it" },
+            ).joinToString(" | ")
+
+            line("BEGIN:VEVENT")
+            line("UID:haut-exam-$idx-$startMs@hautbox")
+            line("DTSTART;TZID=Asia/Shanghai:${startDt.toLocalDate().format(ICS_DATE)}T${startDt.toLocalTime().format(ICS_TIME)}")
+            line("DTEND;TZID=Asia/Shanghai:${safeEnd.toLocalDate().format(ICS_DATE)}T${safeEnd.toLocalTime().format(ICS_TIME)}")
+            line("SUMMARY:${escapeIcs("[考试] ${e.name}")}")
+            if (loc.isNotBlank()) line("LOCATION:${escapeIcs(loc)}")
+            if (desc.isNotBlank()) line("DESCRIPTION:${escapeIcs(desc)}")
+            if (includeAlarms) {
+                line("BEGIN:VALARM")
+                line("ACTION:DISPLAY")
+                line("DESCRIPTION:${escapeIcs("60 分钟后考试：${e.name}")}")
+                line("TRIGGER:-PT60M")
+                line("END:VALARM")
+            }
+            line("END:VEVENT")
+        }
+
+        deadlines.filter { !it.done }.forEachIndexed { idx, d ->
+            val dueDt = Instant.ofEpochMilli(d.dueMillis).atZone(SHANGHAI).toLocalDateTime()
+            val startDt = dueDt.minusMinutes(30)
+            val desc = listOfNotNull(
+                d.courseName?.takeIf { it.isNotBlank() }?.let { "课程：$it" },
+                d.note?.takeIf { it.isNotBlank() },
+            ).joinToString(" | ")
+            line("BEGIN:VEVENT")
+            line("UID:haut-ddl-${d.id.ifBlank { idx.toString() }}@hautbox")
+            line("DTSTART;TZID=Asia/Shanghai:${startDt.toLocalDate().format(ICS_DATE)}T${startDt.toLocalTime().format(ICS_TIME)}")
+            line("DTEND;TZID=Asia/Shanghai:${dueDt.toLocalDate().format(ICS_DATE)}T${dueDt.toLocalTime().format(ICS_TIME)}")
+            line("SUMMARY:${escapeIcs("[DDL] ${d.title}")}")
+            if (desc.isNotBlank()) line("DESCRIPTION:${escapeIcs(desc)}")
+            if (includeAlarms) {
+                line("BEGIN:VALARM")
+                line("ACTION:DISPLAY")
+                line("DESCRIPTION:${escapeIcs("2 小时后截止：${d.title}")}")
+                line("TRIGGER:-PT120M")
+                line("END:VALARM")
+            }
+            line("END:VEVENT")
+        }
+
+        line("END:VCALENDAR")
         return sb.toString()
+    }
+
+    private fun parseExamEnd(date: LocalDate, rawTime: String?): java.time.LocalDateTime? {
+        val m = RANGE_RE.find(rawTime.orEmpty()) ?: return null
+        val h2 = m.groupValues[3].toIntOrNull() ?: return null
+        val min2 = m.groupValues[4].toIntOrNull() ?: return null
+        if (h2 !in 0..23 || min2 !in 0..59) return null
+        return date.atTime(h2, min2)
     }
 
     private fun escapeIcs(s: String): String =

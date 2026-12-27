@@ -18,8 +18,10 @@ class WidgetData private constructor(
     val termStart: Calendar,
     val periods: List<Pair<String, String>>,
     val courses: List<CourseSnap>,
+    val skippedKeys: Set<String> = emptySet(),
 ) {
     data class CourseSnap(
+        val id: String = "",
         val name: String,
         val room: String,
         val day: Int,
@@ -47,6 +49,12 @@ class WidgetData private constructor(
         return days / 7 + 1
     }
 
+    private fun isSkipped(day: Calendar, courseId: String): Boolean {
+        if (courseId.isEmpty() || skippedKeys.isEmpty()) return false
+        val ymd = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(day.time)
+        return skippedKeys.contains("$ymd::$courseId")
+    }
+
     fun upcoming(now: Calendar): List<Occ> {
         val out = ArrayList<Occ>()
         val base = atMidnight(now)
@@ -58,6 +66,7 @@ class WidgetData private constructor(
             for (c in courses) {
                 if (c.day != weekday) continue
                 if (c.weeks.isNotEmpty() && !c.weeks.contains(week)) continue
+                if (isSkipped(day, c.id)) continue
                 val s = timeAt(day, c.start, first = true) ?: continue
                 val e = timeAt(day, c.end, first = false) ?: continue
                 if (e.timeInMillis <= now.timeInMillis) continue
@@ -74,7 +83,7 @@ class WidgetData private constructor(
         if (week <= 0) return emptyList()
         val weekday = base.get(Calendar.DAY_OF_WEEK).let { if (it == Calendar.SUNDAY) 7 else it - 1 }
         return courses
-            .filter { it.day == weekday && (it.weeks.isEmpty() || it.weeks.contains(week)) }
+            .filter { it.day == weekday && (it.weeks.isEmpty() || it.weeks.contains(week)) && !isSkipped(base, it.id) }
             .sortedBy { it.start }
             .mapNotNull { c ->
                 val s = timeAt(base, c.start, true) ?: return@mapNotNull null
@@ -123,11 +132,13 @@ class WidgetData private constructor(
             termStartYmd: String,
             periods: List<Pair<String, String>>,
             courses: List<Course>,
+            skippedKeys: Set<String> = emptySet(),
         ) {
             val payload = JSONObject()
                 .put("student", student)
                 .put("term", term)
                 .put("termStart", termStartYmd)
+                .put("skipped", JSONArray(skippedKeys.sorted()))
                 .put(
                     "periods",
                     JSONArray().apply {
@@ -140,6 +151,7 @@ class WidgetData private constructor(
                         for (c in courses) {
                             put(
                                 JSONObject()
+                                    .put("id", c.id)
                                     .put("n", c.name)
                                     .put("r", c.shortRoom ?: "")
                                     .put("d", c.day)
@@ -191,6 +203,7 @@ class WidgetData private constructor(
                 }
                 courses.add(
                     CourseSnap(
+                        id = c.optString("id", ""),
                         name = c.optString("n", ""),
                         room = c.optString("r", ""),
                         day = c.optInt("d", 1),
@@ -201,12 +214,21 @@ class WidgetData private constructor(
                 )
             }
 
+            val skipped = HashSet<String>()
+            val sa = o.optJSONArray("skipped")
+            if (sa != null) {
+                for (i in 0 until sa.length()) {
+                    sa.optString(i, "").takeIf { it.isNotEmpty() }?.let { skipped.add(it) }
+                }
+            }
+
             return WidgetData(
                 student = o.optString("student", ""),
                 term = o.optString("term", ""),
                 termStart = termStart,
                 periods = periods.ifEmpty { PeriodTimes.defaults },
                 courses = courses,
+                skippedKeys = skipped,
             )
         }
     }

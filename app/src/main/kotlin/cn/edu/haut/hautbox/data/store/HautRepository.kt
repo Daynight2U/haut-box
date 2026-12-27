@@ -15,11 +15,18 @@ import cn.edu.haut.hautbox.core.net.ZfHttp
 import cn.edu.haut.hautbox.core.security.SecureStore
 import cn.edu.haut.hautbox.data.api.ZfApi
 import cn.edu.haut.hautbox.data.cache.JsonCache
+import cn.edu.haut.hautbox.data.campus.BackupPayload
+import cn.edu.haut.hautbox.data.campus.BookHolding
+import cn.edu.haut.hautbox.data.campus.CatalogBook
+import cn.edu.haut.hautbox.data.campus.DeadlineItem
+import cn.edu.haut.hautbox.data.campus.DeadlineStore
 import cn.edu.haut.hautbox.data.campus.FocusAnalyzer
 import cn.edu.haut.hautbox.data.campus.FocusSession
+import cn.edu.haut.hautbox.data.campus.LocalBackupManager
 import cn.edu.haut.hautbox.data.campus.UtilityMeterRecord
 import cn.edu.haut.hautbox.data.campus.WanxiaoUtilityClient
 import cn.edu.haut.hautbox.data.demo.DemoData
+import cn.edu.haut.hautbox.ui.state.FocusTimerSnapshot
 import cn.edu.haut.hautbox.data.model.Course
 import cn.edu.haut.hautbox.data.model.ExamItem
 import cn.edu.haut.hautbox.data.model.GradeItem
@@ -147,6 +154,9 @@ data class AppUiState(
     val utilityAccount: String = "",
     val utilityRecords: List<UtilityMeterRecord> = emptyList(),
     val focusSessions: List<FocusSession> = emptyList(),
+    val deadlines: List<DeadlineItem> = emptyList(),
+    val librarySearchHistory: List<String> = emptyList(),
+    val savedBooks: List<CatalogBook> = emptyList(),
     val wifiSsid: String = "",
     val wifiUser: String = "",
     val wifiPass: String = "",
@@ -223,6 +233,9 @@ class HautRepository(context: Context) {
         val utilAcc = prefs.getString("utilityAccount", "").orEmpty()
         val utilRecs = loadUtilityRecords()
         val focusList = FocusAnalyzer.loadFromPrefs(prefs)
+        val deadlineList = DeadlineStore.loadFromPrefs(prefs)
+        val libHistory = loadStringList("librarySearchHistory")
+        val savedBooks = loadSavedBooks()
 
         val savedStudentId = prefs.getString("studentId", null)
         val savedStudentName = prefs.getString("studentName", null)
@@ -245,6 +258,9 @@ class HautRepository(context: Context) {
                 utilityAccount = utilAcc,
                 utilityRecords = utilRecs,
                 focusSessions = focusList,
+                deadlines = deadlineList,
+                librarySearchHistory = libHistory,
+                savedBooks = savedBooks,
                 wifiSsid = wifiCfg.ssid,
                 wifiUser = wifiCfg.user.ifEmpty { savedStudentId.orEmpty() },
                 wifiPass = wifiCfg.pass,
@@ -349,6 +365,7 @@ class HautRepository(context: Context) {
                 FocusSession("df-4", "数据结构与算法", 25, nowMs - TimeUnit.HOURS.toMillis(2)),
             )
         }
+        val demoDdls = _state.value.deadlines.ifEmpty { DeadlineStore.demoDeadlines(nowMs) }
         _state.update {
             it.copy(
                 demoMode = true,
@@ -363,6 +380,7 @@ class HautRepository(context: Context) {
                 activeTerm = term,
                 utilityRecords = demoUtility,
                 focusSessions = demoFocus,
+                deadlines = demoDdls,
                 offline = false,
                 loading = false,
                 error = null,
@@ -404,19 +422,26 @@ class HautRepository(context: Context) {
                     api.fetchSchedule(xnm = targetTerm.xnm, xqm = targetTerm.xqm)
                 }
                 val now = System.currentTimeMillis()
-                cache.put("schedule", targetTerm.key, res.raw, now)
-                latestSchedule = applyCalendarAndCustom(res.data, targetTerm)
-                latestSchedule.student.name?.let { nm ->
-                    prefs.edit().putString("studentName", nm).apply()
+                // 课表保活：教务维护/空响应时不覆写本地已有非空课表
+                val prevSyncedCount = latestSchedule?.takeIf { it.term?.key == targetTerm.key }
+                    ?.courses?.count { !it.isCustom } ?: 0
+                if (res.data.courses.isEmpty() && prevSyncedCount > 0) {
+                    _state.update { it.copy(scheduleAtMillis = it.scheduleAtMillis ?: now) }
+                } else {
+                    cache.put("schedule", targetTerm.key, res.raw, now)
+                    latestSchedule = applyCalendarAndCustom(res.data, targetTerm)
+                    latestSchedule.student.name?.let { nm ->
+                        prefs.edit().putString("studentName", nm).apply()
+                    }
+                    _state.update {
+                        it.copy(
+                            schedule = latestSchedule,
+                            studentName = latestSchedule.student.name ?: it.studentName,
+                            scheduleAtMillis = now,
+                        )
+                    }
+                    pushWidgetSnapshot(latestSchedule, targetTerm)
                 }
-                _state.update {
-                    it.copy(
-                        schedule = latestSchedule,
-                        studentName = latestSchedule.student.name ?: it.studentName,
-                        scheduleAtMillis = now,
-                    )
-                }
-                pushWidgetSnapshot(latestSchedule, targetTerm)
             } catch (e: ZfException) {
                 handleZfError(e)
                 anyError = true
@@ -635,6 +660,9 @@ class HautRepository(context: Context) {
         val updated = if (nowSkipped) current + key else current - key
         prefs.edit().putStringSet("skippedClassKeys", updated).apply()
         _state.update { it.copy(skippedClassKeys = updated) }
+        val sch = _state.value.schedule
+        val t = _state.value.activeTerm
+        if (sch != null && t != null) pushWidgetSnapshot(sch, t)
         return nowSkipped
     }
 
@@ -715,6 +743,161 @@ class HautRepository(context: Context) {
         val updated = (_state.value.focusSessions + session).takeLast(120)
         FocusAnalyzer.saveToPrefs(prefs, updated)
         _state.update { it.copy(focusSessions = updated) }
+    }
+
+    fun loadFocusTimerSnapshot(): FocusTimerSnapshot? {
+        val raw = prefs.getString("focusTimerSnap", null) ?: return null
+        return runCatching {
+            val o = JSONObject(raw)
+            val end = if (o.isNull("end")) null else o.optLong("end")
+            FocusTimerSnapshot(
+                durationMinutes = o.optInt("dur", 25).coerceIn(1, 180),
+                courseName = o.optString("course", "自由自习"),
+                endAtMillis = end,
+                pausedRemainingMs = o.optLong("rem", 25 * 60_000L),
+            )
+        }.getOrNull()
+    }
+
+    fun saveFocusTimerSnapshot(snap: FocusTimerSnapshot) {
+        val obj = JSONObject()
+            .put("dur", snap.durationMinutes)
+            .put("course", snap.courseName)
+            .put("end", snap.endAtMillis ?: JSONObject.NULL)
+            .put("rem", snap.pausedRemainingMs)
+        prefs.edit().putString("focusTimerSnap", obj.toString()).apply()
+    }
+
+    // ---------------------------------------------------------------- 图书馆搜索历史与书单收藏
+    fun recordLibrarySearch(keyword: String) {
+        val clean = keyword.trim()
+        if (clean.isEmpty()) return
+        val updated = (listOf(clean) + _state.value.librarySearchHistory.filterNot { it.equals(clean, ignoreCase = true) })
+            .take(8)
+        saveStringList("librarySearchHistory", updated)
+        _state.update { it.copy(librarySearchHistory = updated) }
+    }
+
+    fun clearLibrarySearchHistory() {
+        prefs.edit().remove("librarySearchHistory").apply()
+        _state.update { it.copy(librarySearchHistory = emptyList()) }
+    }
+
+    fun toggleSaveBook(book: CatalogBook): Boolean {
+        val cur = _state.value.savedBooks
+        val key = book.bibId.ifBlank { "${book.title}::${book.callNo}" }
+        val exists = cur.any { it.bibId.ifBlank { "${it.title}::${it.callNo}" } == key }
+        val updated = if (exists) {
+            cur.filterNot { it.bibId.ifBlank { "${it.title}::${it.callNo}" } == key }
+        } else {
+            (listOf(book) + cur).take(40)
+        }
+        saveBooksList(updated)
+        _state.update { it.copy(savedBooks = updated) }
+        return !exists
+    }
+
+    // ---------------------------------------------------------------- DDL 倒计时管理
+    fun addDeadline(title: String, courseName: String?, dueMillis: Long, note: String?) {
+        val item = DeadlineItem(
+            id = "ddl-${System.currentTimeMillis()}",
+            title = title.trim(),
+            courseName = courseName?.trim()?.ifEmpty { null },
+            dueMillis = dueMillis,
+            done = false,
+            note = note?.trim()?.ifEmpty { null },
+        )
+        val updated = (_state.value.deadlines + item).sortedBy { it.dueMillis }.take(200)
+        DeadlineStore.saveToPrefs(prefs, updated)
+        _state.update { it.copy(deadlines = updated) }
+    }
+
+    fun toggleDeadlineDone(id: String): DeadlineItem? {
+        var toggled: DeadlineItem? = null
+        val updated = _state.value.deadlines.map { d ->
+            if (d.id == id) d.copy(done = !d.done).also { toggled = it } else d
+        }
+        if (toggled != null) {
+            DeadlineStore.saveToPrefs(prefs, updated)
+            _state.update { it.copy(deadlines = updated) }
+        }
+        return toggled
+    }
+
+    fun removeDeadline(id: String): DeadlineItem? {
+        val removed = _state.value.deadlines.firstOrNull { it.id == id } ?: return null
+        val updated = _state.value.deadlines.filterNot { it.id == id }
+        DeadlineStore.saveToPrefs(prefs, updated)
+        _state.update { it.copy(deadlines = updated) }
+        return removed
+    }
+
+    fun restoreDeadline(item: DeadlineItem) {
+        if (_state.value.deadlines.any { it.id == item.id }) return
+        val updated = (_state.value.deadlines + item).sortedBy { it.dueMillis }.take(200)
+        DeadlineStore.saveToPrefs(prefs, updated)
+        _state.update { it.copy(deadlines = updated) }
+    }
+
+    // ---------------------------------------------------------------- 本地 JSON 换机备份与恢复
+    fun exportBackupJson(): String {
+        val s = _state.value
+        val payload = BackupPayload(
+            schemaVersion = LocalBackupManager.SCHEMA_VERSION,
+            exportedAtMillis = System.currentTimeMillis(),
+            periods = s.periods,
+            termStartOverride = s.termStartOverride,
+            customCourses = customCourses,
+            courseOverrides = courseOverrides,
+            skippedClassKeys = s.skippedClassKeys,
+            deadlines = s.deadlines,
+            utilityRecords = s.utilityRecords,
+            focusSessions = s.focusSessions,
+            savedBooks = s.savedBooks,
+            librarySearchHistory = s.librarySearchHistory,
+        )
+        return LocalBackupManager.exportJson(payload)
+    }
+
+    fun importBackupJson(raw: String): Result<String> {
+        val parsed = LocalBackupManager.importJson(raw)
+        val p = parsed.getOrElse { return Result.failure(it) }
+        prefs.edit()
+            .putString("periods", PeriodTimes.encode(p.periods))
+            .apply()
+        if (p.termStartOverride == null) {
+            prefs.edit().remove("termStartOverride").apply()
+        } else {
+            prefs.edit().putString("termStartOverride", p.termStartOverride.toString()).apply()
+        }
+        customCourses = p.customCourses
+        saveCustomCourses(customCourses)
+        courseOverrides = p.courseOverrides
+        saveOverrides(courseOverrides)
+        prefs.edit().putStringSet("skippedClassKeys", p.skippedClassKeys).apply()
+        DeadlineStore.saveToPrefs(prefs, p.deadlines)
+        saveUtilityRecords(p.utilityRecords)
+        FocusAnalyzer.saveToPrefs(prefs, p.focusSessions)
+        saveBooksList(p.savedBooks)
+        saveStringList("librarySearchHistory", p.librarySearchHistory)
+
+        _state.update {
+            it.copy(
+                periods = p.periods,
+                termStartOverride = p.termStartOverride,
+                overriddenCourseIds = courseOverrides.keys.toSet(),
+                skippedClassKeys = p.skippedClassKeys,
+                deadlines = p.deadlines,
+                utilityRecords = p.utilityRecords,
+                focusSessions = p.focusSessions,
+                savedBooks = p.savedBooks,
+                librarySearchHistory = p.librarySearchHistory,
+            )
+        }
+        reapplyScheduleWithCustom()
+        return Result.success(
+            "已恢复：${p.customCourses.size} 门自定义课 · ${p.deadlines.size} 条 DDL · ${p.utilityRecords.size} 条水电 · ${p.savedBooks.size} 本收藏",
+        )
     }
 
     // ---------------------------------------------------------------- 偏好设置
@@ -1027,6 +1210,7 @@ class HautRepository(context: Context) {
             termStartYmd = start.toString(),
             periods = _state.value.periods,
             courses = data.courses,
+            skippedKeys = _state.value.skippedClassKeys,
         )
         WidgetRenderer.updateAll(appCtx)
         ClassReminder.reschedule(appCtx)
@@ -1118,6 +1302,31 @@ class HautRepository(context: Context) {
     private fun saveUtilityRecords(list: List<UtilityMeterRecord>) {
         val arr = JSONArray().apply { list.forEach { put(it.toJson()) } }
         prefs.edit().putString("utilityRecords", arr.toString()).apply()
+    }
+
+    private fun loadStringList(key: String): List<String> {
+        val raw = prefs.getString(key, null) ?: return emptyList()
+        return runCatching {
+            val arr = JSONArray(raw)
+            buildList {
+                for (i in 0 until arr.length()) {
+                    arr.optString(i, "").takeIf { it.isNotBlank() }?.let { add(it) }
+                }
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    private fun saveStringList(key: String, list: List<String>) {
+        prefs.edit().putString(key, JSONArray(list).toString()).apply()
+    }
+
+    private fun loadSavedBooks(): List<CatalogBook> {
+        val raw = prefs.getString("savedLibraryBooks", null) ?: return emptyList()
+        return runCatching { LocalBackupManager.decodeBooks(JSONArray(raw)) }.getOrDefault(emptyList())
+    }
+
+    private fun saveBooksList(list: List<CatalogBook>) {
+        prefs.edit().putString("savedLibraryBooks", LocalBackupManager.encodeBooks(list).toString()).apply()
     }
 
     companion object {

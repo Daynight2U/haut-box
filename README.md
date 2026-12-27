@@ -2,57 +2,126 @@
   <img src="docs/assets/icon.png" width="112" alt="HAUT BOX">
 </p>
 
-<h1 align="center">HAUT BOX 2.1</h1>
+<h1 align="center">HAUT BOX</h1>
 
 <p align="center">
-  河南工业大学校园助手 · <strong>纯原生 Kotlin + Jetpack Compose</strong> 全功能重构版<br>
-  今日聚合 · 三视图课表与 .ics 导出 · 成绩与 GPA 测算 · 图书馆 OPAC · 宿舍水电 · 自习专注 · 校园网自动认证
+  <strong>河南工业大学新一代轻量原生校园助手 · 仅 1.30 MB 的全能掌上工具箱</strong><br>
+  今日时间线 · 课表保活与 .ics 导出 · DDL 倒计时 · GPA 模拟器与隐私遮罩 · 图书馆 OPAC · 宿舍水电 · 自习专注 · 校园网自动认证
 </p>
 
 <p align="center">
   <a href="LICENSE"><img alt="License" src="https://img.shields.io/badge/license-MIT-2563EB.svg"></a>
   <img alt="Platform" src="https://img.shields.io/badge/platform-Android%208.0%2B-3DDC84.svg">
   <img alt="Tech" src="https://img.shields.io/badge/Kotlin%202.1-Jetpack%20Compose-7F52FF.svg">
-  <img alt="APK Size" src="https://img.shields.io/badge/universal%20APK-1.26%20MB-059669.svg">
-  <img alt="Tests" src="https://img.shields.io/badge/unit%20%26%20UI%20tests-43%20passed-2563EB.svg">
+  <img alt="APK Size" src="https://img.shields.io/badge/universal%20APK-1.30%20MB-059669.svg">
+  <img alt="Tests" src="https://img.shields.io/badge/tests-48%20passed-2563EB.svg">
+  <img alt="Privacy" src="https://img.shields.io/badge/privacy-Local--First-0EA5E9.svg">
 </p>
 
 <p align="center">
-  <img src="docs/assets/preview.png" width="100%" alt="HAUT BOX 2.1 界面预览">
+  <a href="#为什么选择-haut-box">核心优势</a> ·
+  <a href="#界面预览">界面预览</a> ·
+  <a href="#核心功能全景">功能全景</a> ·
+  <a href="#常见问题-faq">常见问题</a> ·
+  <a href="#从源码构建">源码构建</a>
+</p>
+
+<br>
+
+## 界面预览
+
+**四大核心视图 · 极光玻璃 / 清风极简双模 · 深浅色自适应**
+
+<p align="center">
+  <img src="docs/assets/preview.png" width="100%" alt="HAUT BOX 主界面预览：今天 / 课表 / 学业 / 校园">
+</p>
+
+**校园效率工具箱 · 馆藏离线书单 / 宿舍水电趋势 / 抗杀后台番茄钟 / DDL 倒计时**
+
+<p align="center">
+  <img src="docs/assets/preview_tools.png" width="100%" alt="HAUT BOX 校园工具预览：图书馆 / 水电 / 专注 / DDL">
 </p>
 
 ---
 
-## v2.1 重构与功能跃迁
+## 为什么选择 HAUT BOX？
 
-| 对比项 | v1.x（Flutter + Kotlin 混合） | v2.1（100% 原生 Kotlin + Compose 全功能版） |
+- **🪶 极轻体积，全架构通用**：彻底告别数十 MB 的跨平台引擎与重型依赖，纯原生 Kotlin + Jetpack Compose + R8 深度裁剪，单包全架构通用仅 **1.30 MB**（相比 v1.x 49 MB 直降 **97.3%**）。
+- **🔒 本地优先，零中转服务器**：无广告、无会员、无强制云账号。教务、图书馆与水电接口全部由手机直连官方服务；Cookie 与校园网密码经 `AndroidKeyStore` AES-256-GCM 硬件级加密保存。
+- **🛡️ 抗维护、抗误触、不丢数据**：借鉴头部开源校园 App 的工程实践，内置**课表保活**（教务返回空报文时不覆写本地课表）、**单日停课同步桌面小组件与 12 分钟闹钟**、**全场景破坏性操作一键撤销**以及**换机无损 JSON 备份恢复**。
+- **⚡ 秒开直达，全链路打通**：长按桌面图标直达「今日课表 / 馆藏检索 / 宿舍水电 / 自习专注」；首页课表可一键以当前课程开启专注计时，GPA 模拟可一键导入本学期在修课程。
+
+---
+
+## 版本演进对比
+
+| 维度 | v1.x（Flutter + Kotlin 混合） | v2.2（100% 原生 Kotlin + Compose） |
 |---|---|---|
-| **安装包体积（全架构通用）** | 49 MB（单架构 17 MB） | **1.26 MB**（全架构通用，体积直降 **97.4%**） |
-| **导航与信息架构** | 传统标签页 | 极简高信息密度 **四标签浮岛（今天 · 课表 · 学业 · 校园）** |
-| **今日聚合首页** | 无 | 14 天横向日期带 + 下一节实时进度卡 + **跨教学楼换楼提醒** + 单日停课/恢复（可撤销）+ 2×2 校园 Bento 磁贴 |
-| **课表体验与编辑** | 基础网格 | **周网格 / 周清单 / 课程与实践** 三视图 + 实时红色时间指示线 + 教务课程本地覆盖编辑（重同步保留）+ **集中实践排入课表** + 文本分享与 **RFC 5545 `.ics` 日历导出** |
-| **学业与 GPA 测算** | 成绩与考试分离 | 成绩 GPA（`BigDecimal` 加权 + 重修去重 + 趋势折线）+ 学期隔离考试页 + **交互式 GPA 模拟器与目标反推** |
-| **校园生活全工具** | 无 | **HAUT 图书馆 OPAC 零登录馆藏检索** · **宿舍智能水电（完美校园 `customerCode=43` 联查 + 趋势折线 + 耗电预测）** · **番茄自习专注计时器（7 日柱状图）** · **莲花街/嵩山路空课自习指南与一键拨号热线** |
-| **底层依赖** | Flutter Engine + MethodChannel | 零三方网络/加密/图标重库，全量 Android 原生 SDK + R8 深度裁剪 |
+| **通用安装包体积** | 49 MB（单架构 17 MB） | **1.30 MB**（直降 **97.3%**，零冗余 `.so`） |
+| **导航与信息密度** | 传统标签页 | 四标签浮岛（**今天 · 课表 · 学业 · 校园**）+ 长按桌面快捷方式 |
+| **课表与提醒协同** | 基础周网格 | 周网格 / 周清单 / 课程实践三视图 + **点空白格快速加课** + **单日停课同步小组件与闹钟** + 课表保活 |
+| **日历导出 (`.ics`)** | 无 | RFC 5545 标准 CRLF，一次导出**课程 + 考试座位 + DDL 截止**并附带 `VALARM` 提前提醒 |
+| **学业与隐私** | 列表 + 总 GPA | `BigDecimal` 精确加权 + 重修去重 + **5.0 / 4.0 制式切换** + **一键隐私遮罩** + 搜索排序 + **GPA 模拟导入在修课** |
+| **校园生活工具** | 仅教务与校园网 | **DDL 倒计时** · **图书馆 OPAC（含历史与离线书单）** · **完美校园水电直查与走势** · **抗杀后台挂钟番茄钟** · **双校区空课与热线** |
+| **数据迁移** | 无 | **本地无损 JSON 备份与恢复**（严格排除任何密码与 Cookie） |
 
 ---
 
-## 核心功能一览
+## 核心功能全景
 
-- **今天（Today）**：打开即见当天上下文——14 天滑动日期带与圆点课程密度指示、正在上课/下节课实时倒计时进度条、相邻课程跨教学楼自动预警（如 `莲4号楼 -> 莲32号楼`）、单日「停课 / 恢复」快捷开关（Snackbar 一键撤销）、水电/馆藏/专注/指南 2×2 Bento 磁贴及近期考试/WiFi 速览。
-- **课表（Schedule）**：支持「周网格」「周清单」「课程与实践」三种视图；周网格带当前时刻指示红线与撞课并排；支持直接修改任意教务课程的时间/教室并本地持久化（重新同步教务不丢失）；完整解析正方 `sjkList` 并支持一键排入课表；一键生成周课表纯文本分享与标准 `.ics` 学期日历导出。
-- **学业（Academic）**：合并「成绩与 GPA」与「考试安排」；支持单学期/全学期切换与重修自动取高去重；内置 **GPA 测算模拟器**（规划多门新课程学分与预期分数，实时计算投影 GPA 与目标反推所需均分）；考试列表严格按当前选中学期隔离，置顶倒计时大卡与考场座位。
-- **校园（Campus Hub）**：
-  - **图书馆 OPAC (`libspace.haut.edu.cn`)**：零登录直连馆藏检索（全部/书名/作者/ISBN/索书号）、热搜词条、实时可借数与弹窗复本分布明细。
-  - **宿舍水电 (`xqh5.17wanxiao.com`)**：支持完美校园 `customerCode=43` HTTPS POST 表单在线查询，同时支持手工抄表记录、Canvas 电量走势曲线、日均耗电与预计可用天数推算及低电量预警。
-  - **自习专注**：Canvas 环形番茄钟计时（15/25/45/60 分钟预设 + 课程绑定）、触觉反馈与近 7 日专注时长柱状图。
-  - **双校区指南**：莲花街 / 嵩山路校区切换，结合个人课表实时高亮今日 5 个大节的空课自习时段、开放教学楼、在营食堂营业时间及一键复制/拨号校内热线。
-  - **校园网守护 & 桌面组件**：原生深澜 Srun3k 事件驱动前台守护 + 2×2/4×2 桌面小组件 + 提前 12 分钟本地课前提醒。
-- **隐私与离线**：所有教务与水电接口均在本机直连官方服务，不经由任何第三方中转；凭据与会话 Cookie 经 `AndroidKeyStore` AES-256-GCM 加密存储，本地 JSON 缓存保障断网秒开。
+### 1. 今天（Today 聚合时间线）
+- 14 天横向日期条（自动定位居中「今」），圆点显示每日课程密度；
+- 实时分钟级对齐时钟驱动的下节课进度条，自动识别**跨教学楼赶课换楼预警**（如 `莲4号楼 -> 莲32号楼`）；
+- 首页置顶展示**近期 DDL 紧迫提醒**，一键勾选完成或查看全部；
+- 点击课程行弹窗支持**以此课程直接开启专注计时**或**标记当日停课一次**（Snackbar 可撤销，并立即同步至桌面小组件与 12 分钟闹钟）。
+
+### 2. 课表（Schedule 三视图与本地编辑）
+- 「**周网格 / 周清单 / 课程与实践**」一键切换，周网格含实时红色时间指示线与撞课并排；
+- **轻点网格空白处**自动预填对应星期与节次，快速添加自定义课程；
+- 支持覆盖编辑任意教务课程的时间/教室/教师（重同步不丢失），集中实践环节（`sjkList`）一键排入课表，支持课程/实践搜索；
+- 一键分享纯文本周课表或导出含 `VALARM` 的标准 `.ics` 学期日历（课程 + 考场 + DDL）。
+
+### 3. 学业（Academic 成绩、隐私遮罩与 GPA 模拟）
+- 合并「成绩与 GPA」与「考试安排」；考试列表严格按学期隔离，置顶倒计时大卡与考场座位；
+- **一键隐私遮罩（Eye 图标）**瞬间隐藏总 GPA、均分与各科分数，方便向他人展示课表或页面；
+- 点击 `/ 5.0` 徽章即时切换 **5.0 / 4.0 换算制式**；支持关键词搜索与「按学期 / 成绩↓ / 学分↓」循环排序；
+- **GPA 测算模拟器**支持一键「**导入本学期在修课**」，实时投影总绩点增量，并可按目标 GPA 反推所需均分。
+
+### 4. 校园百宝箱与工具生态
+- **DDL 倒计时**：记录实验报告、课程作业与待办，红/橙/蓝紧迫色阶分级，支持快捷截止预设、关联课程与撤销删除，导出 `.ics` 时自动附带提前 2 小时提醒；
+- **图书馆 OPAC (`libspace.haut.edu.cn`)**：零登录多字段查书，支持**最近搜索历史**、热搜词与**离线书单收藏**（无网时在书架边也能查看索书号）；
+- **宿舍智能水电 (`xqh5.17wanxiao.com`)**：完美校园 `customerCode=43` HTTPS POST 表单在线查询 + 手工抄表 + Canvas 走势折线 + 日均耗电与预计可用天数推算及低电量预警；
+- **抗杀后台番茄专注钟**：基于**挂钟结束时间戳**驱动（无漂移，进程被回收重启仍可恢复进度），切到其他页面时底部浮现实时进度胶囊，按真实专注分钟入库，附近 7 日柱状图；
+- **双校区指南**：莲花街 / 嵩山路校区切换，结合课表高亮今日 5 大节空课自习时段、开放教学楼、食堂营业时间及一键复制/拨号校内热线；
+- **校园网自动认证 & 桌面组件**：深澜 Srun3k 事件驱动守护（零无效轮询）+ 2×2/4×2 桌面小组件 + 换机无损 `.json` 备份与恢复。
 
 ---
 
-## 从源码构建与测试
+## 常见问题 (FAQ)
+
+<details>
+<summary><b>账号密码会上传到第三方服务器吗？</b></summary>
+<p>不会。本项目为纯客户端开源工具，无任何自建后端。教务登录、图书馆检索与水电查询均从你的手机直连官方服务器；Cookie 与校园网密码经 Android 系统 <code>AndroidKeyStore</code> AES-256-GCM 加密保存在本机。</p>
+</details>
+
+<details>
+<summary><b>换新手机时如何迁移自定义课程、DDL、水电记录和书单收藏？</b></summary>
+<p>前往「校园 → 数据与关于 → 导出本地备份 (.json)」，将备份文件发送到新手机后点击「从备份文件恢复」即可无损还原。备份文件不包含任何账号密码或会话 Cookie，可放心保存。</p>
+</details>
+
+<details>
+<summary><b>教务系统寒暑假维护返回空数据时，我的课表会被清空吗？</b></summary>
+<p>不会。v2.2 内置了课表保活机制：同步时如果教务返回空课程列表而本地已有该学期非空课表，会自动保留本地快照，避免课表变空白。</p>
+</details>
+
+<details>
+<summary><b>当日标记「停课」后，桌面小组件和课前 12 分钟提醒还会响吗？</b></summary>
+<p>不会。停课状态已实时同步至桌面小组件快照与本地闹钟调度器，标记停课或恢复上课后会立刻刷新。</p>
+</details>
+
+---
+
+## 从源码构建
 
 环境要求：**JDK 17** · **Android SDK 36**（无需 NDK）。
 
@@ -60,25 +129,25 @@
 git clone https://github.com/Daynight2U/haut-box.git
 cd haut-box
 
-# 运行全部 43 项单元测试与 Roborazzi 视觉回归测试
+# 运行全部 48 项单元测试与 Roborazzi 视觉回归测试
 ./gradlew testDebugUnitTest
 
-# 构建全架构通用 Release APK（R8 压缩后实测 1.26 MB）
+# 构建全架构通用 Release APK（R8 压缩后实测 1.30 MB）
 ./gradlew assembleRelease
 # 产物：app/build/outputs/apk/release/app-release.apk
 ```
 
-预编译安装包位于 [`release/haut-box-v2.1.0-universal.apk`](release/haut-box-v2.1.0-universal.apk)。
+预编译通用安装包：[`release/haut-box-v2.2.0-universal.apk`](release/haut-box-v2.2.0-universal.apk)。
 
 ---
 
 ## 致谢与参考
 
 - 教务接口与校园网协议延续并完善自原 [Daynight2U/haut-box](https://github.com/Daynight2U/haut-box) 实测经验。
-- 界面设计系统与学期隔离、实践课、高精度 GPA 思路参考自 [yellowpeachxgp/day-in-school](https://github.com/yellowpeachxgp/day-in-school) 与 [cloud-in-school](https://github.com/yellowpeachxgp/cloud-in-school)。
+- 界面设计与工程理念借鉴自 [yellowpeachxgp/cloud-in-school](https://github.com/yellowpeachxgp/cloud-in-school)、[Celechron](https://github.com/Celechron/Celechron)、[Dawn-Course](https://github.com/HF-CYGG/Dawn-Course)、[DanXi](https://github.com/DanXi-Dev/DanXi)、[Sleepy](https://github.com/lingion/sleepy) 与 [WakeUpSchedule](https://github.com/YZune/WakeUpSchedule) 等优秀开源校园项目。
 
 ## 免责声明与许可
 
-本项目为个人开源学习作品，**与河南工业大学无任何隶属关系**。数据均来自本机直连学校公开教务/馆藏/校园生活接口，请勿用于商业用途或高频爬取他人数据。
+本项目为个人开源学习作品，**与河南工业大学无任何隶属关系**。数据均来自本机直连学校公开教务/馆藏/校园生活接口，请勿用于商业用途或高频请求。
 
 [MIT License](LICENSE) © 2026 Daynight2U

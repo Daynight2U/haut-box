@@ -11,6 +11,7 @@ import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import cn.edu.haut.hautbox.data.campus.DeadlineStore
 import cn.edu.haut.hautbox.data.campus.FocusSession
 import cn.edu.haut.hautbox.data.campus.HautLibraryOpacClient
 import cn.edu.haut.hautbox.data.campus.LibraryHomeOverview
@@ -26,6 +27,7 @@ import cn.edu.haut.hautbox.ui.icons.HautIcons
 import cn.edu.haut.hautbox.ui.screens.AcademicScreen
 import cn.edu.haut.hautbox.ui.screens.CampusGuideScreen
 import cn.edu.haut.hautbox.ui.screens.CampusHubScreen
+import cn.edu.haut.hautbox.ui.screens.DeadlineScreen
 import cn.edu.haut.hautbox.ui.screens.DormUtilityScreen
 import cn.edu.haut.hautbox.ui.screens.FocusTimerScreen
 import cn.edu.haut.hautbox.ui.screens.LibraryScreen
@@ -129,6 +131,9 @@ class UiScreenshotTest {
             utilityAccount = sch.student.id.orEmpty(),
             utilityRecords = demoUtility,
             focusSessions = demoFocus,
+            deadlines = DeadlineStore.demoDeadlines(nowMs),
+            librarySearchHistory = listOf("数据结构", "操作系统", "算法导论"),
+            savedBooks = HautLibraryOpacClient.demoBooks().take(1),
             wifiSsid = "STU_HAUT",
             wifiUser = sch.student.id.orEmpty(),
             wifiHost = "172.16.154.130",
@@ -321,7 +326,7 @@ class UiScreenshotTest {
         )
     }
 
-    @Test fun libraryDark() = snap("library_dark", ThemeSetting.DARK) {
+    @Test fun libraryDark() = snap("library_dark", ThemeSetting.DARK) { s ->
         LibraryScreen(
             onBack = {},
             initialOverview = LibraryHomeOverview(
@@ -329,6 +334,19 @@ class UiScreenshotTest {
                 hotBooks = HautLibraryOpacClient.demoBooks(),
                 isDemoFallback = false,
             ),
+            searchHistory = s.librarySearchHistory,
+            savedBooks = s.savedBooks,
+        )
+    }
+
+    @Test fun deadlinesDark() = snap("deadlines_dark", ThemeSetting.DARK) { s ->
+        DeadlineScreen(
+            state = s,
+            onBack = {},
+            onAddDeadline = { _, _, _, _ -> },
+            onToggleDone = {},
+            onRemove = {},
+            nowMillis = fixedMillis,
         )
     }
 
@@ -345,7 +363,7 @@ class UiScreenshotTest {
     @Test fun focusDark() = snap("focus_dark", ThemeSetting.DARK) { s ->
         FocusTimerScreen(
             state = s,
-            timer = FocusTimerController { fixedMillis },
+            timer = FocusTimerController(clock = { fixedMillis }),
             onBack = {},
             onFinishNow = {},
             nowDate = fixedDate,

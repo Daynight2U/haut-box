@@ -73,7 +73,10 @@ fun CampusHubScreen(
     onOpenDorm: () -> Unit,
     onOpenFocus: () -> Unit,
     onOpenGuide: () -> Unit,
+    onOpenDeadlines: () -> Unit = {},
     onExportIcs: () -> Unit,
+    onExportBackup: () -> Unit = {},
+    onImportBackup: () -> Unit = {},
     onQuickWifiAuth: () -> Unit,
     onSetTheme: (ThemeSetting) -> Unit,
     onSetStyle: (VisualStyle) -> Unit,
@@ -355,9 +358,16 @@ fun CampusHubScreen(
                     )
                     RowDivider(indentStart = 50.dp)
                     NavActionRow(
+                        icon = HautIcons.Exam,
+                        title = "DDL 作业与待办倒计时",
+                        subtitle = "待完成 ${state.deadlines.count { !it.done }} 项 · 自动同步至 .ics 日历导出",
+                        onClick = onOpenDeadlines,
+                    )
+                    RowDivider(indentStart = 50.dp)
+                    NavActionRow(
                         icon = HautIcons.Share,
                         title = "导出本学期日历 (.ics)",
-                        subtitle = "一键导入系统日历 / Google Calendar，含上课地点",
+                        subtitle = "含课程、考场座位与 DDL 提醒，一键导入系统日历",
                         onClick = onExportIcs,
                     )
                     RowDivider(indentStart = 50.dp)
@@ -374,6 +384,20 @@ fun CampusHubScreen(
             item {
                 SectionEyebrow("数据与关于")
                 GlassCard(radius = 22.dp, padding = PaddingValues(vertical = 4.dp)) {
+                    NavActionRow(
+                        icon = HautIcons.Share,
+                        title = "导出本地备份 (.json)",
+                        subtitle = "无损备份课表编辑、DDL、水电、专注与收藏书单（不含密码）",
+                        onClick = onExportBackup,
+                    )
+                    RowDivider(indentStart = 50.dp)
+                    NavActionRow(
+                        icon = HautIcons.Repeat,
+                        title = "从备份文件恢复",
+                        subtitle = "换机迁移一键还原全部个人数据",
+                        onClick = onImportBackup,
+                    )
+                    RowDivider(indentStart = 50.dp)
                     NavActionRow(
                         icon = HautIcons.Sparkles,
                         title = "载入演示数据",

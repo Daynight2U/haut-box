@@ -1,16 +1,30 @@
-"""Compose a clean 4-screen showcase strip (docs/assets/preview.png) from Roborazzi renders."""
+"""Compose two clean 4-screen showcase strips from Roborazzi renders for README."""
 from pathlib import Path
 from PIL import Image, ImageDraw
 
 ROOT = Path(__file__).resolve().parent.parent
 ROBO = ROOT / "app" / "build" / "outputs" / "roborazzi"
-OUT = ROOT / "docs" / "assets" / "preview.png"
+ASSETS = ROOT / "docs" / "assets"
 
-SCREENS = [
-    ROBO / "today_dark.png",
-    ROBO / "schedule_light.png",
-    ROBO / "academic_grade_dark.png",
-    ROBO / "campus_light.png",
+BANNERS = [
+    (
+        ASSETS / "preview.png",
+        [
+            ROBO / "today_dark.png",
+            ROBO / "schedule_light.png",
+            ROBO / "academic_grade_dark.png",
+            ROBO / "campus_light.png",
+        ],
+    ),
+    (
+        ASSETS / "preview_tools.png",
+        [
+            ROBO / "library_dark.png",
+            ROBO / "dorm_dark.png",
+            ROBO / "focus_dark.png",
+            ROBO / "deadlines_dark.png",
+        ],
+    ),
 ]
 
 
@@ -22,19 +36,18 @@ def rounded(img: Image.Image, radius: int) -> Image.Image:
     return out
 
 
-def main() -> None:
+def render_banner(out_path: Path, screens: list[Path]) -> None:
     w, h = 360, 778
     gap = 28
     pad_x, pad_y = 36, 36
-    total_w = pad_x * 2 + w * len(SCREENS) + gap * (len(SCREENS) - 1)
+    total_w = pad_x * 2 + w * len(screens) + gap * (len(screens) - 1)
     total_h = pad_y * 2 + h
 
     canvas = Image.new("RGBA", (total_w, total_h), (11, 18, 36, 255))
-    for i, path in enumerate(SCREENS):
+    for i, path in enumerate(screens):
         im = Image.open(path).convert("RGBA").resize((w, h), Image.Resampling.LANCZOS)
         framed = rounded(im, 32)
         x = pad_x + i * (w + gap)
-        # Subtle border ring
         bd = Image.new("RGBA", (w + 4, h + 4), (0, 0, 0, 0))
         ImageDraw.Draw(bd).rounded_rectangle(
             (0, 0, w + 3, h + 3), radius=34, outline=(255, 255, 255, 48), width=2
@@ -42,9 +55,14 @@ def main() -> None:
         canvas.alpha_composite(framed, (x, pad_y))
         canvas.alpha_composite(bd, (x - 2, pad_y - 2))
 
-    OUT.parent.mkdir(parents=True, exist_ok=True)
-    canvas.save(OUT, optimize=True)
-    print("Saved:", OUT)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    canvas.save(out_path, optimize=True)
+    print("Saved:", out_path)
+
+
+def main() -> None:
+    for out_path, screens in BANNERS:
+        render_banner(out_path, screens)
 
 
 if __name__ == "__main__":
