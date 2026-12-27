@@ -12,6 +12,7 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
+    <uses-permission android:name="android.permission.ACCESS_NOTIFICATION_POLICY" />
 
     <application
         android:name=".HautBoxApp"
@@ -95,12 +96,14 @@
             </intent-filter>
         </receiver>
 
-        <!-- 课前提醒 -->
+        <!-- 课前提醒与上课自动勿扰 -->
         <receiver
             android:name=".widget.ReminderReceiver"
             android:exported="false">
             <intent-filter>
                 <action android:name="cn.edu.haut.hautbox.CLASS_REMIND" />
+                <action android:name="cn.edu.haut.hautbox.CLASS_DND_ON" />
+                <action android:name="cn.edu.haut.hautbox.CLASS_DND_OFF" />
             </intent-filter>
         </receiver>
 

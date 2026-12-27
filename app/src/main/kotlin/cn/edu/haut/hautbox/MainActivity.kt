@@ -67,6 +67,7 @@ import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import cn.edu.haut.hautbox.data.campus.ScheduleExporter
+import cn.edu.haut.hautbox.data.campus.SchedulePosterRenderer
 import cn.edu.haut.hautbox.data.store.AppUiState
 import cn.edu.haut.hautbox.data.store.HautRepository
 import cn.edu.haut.hautbox.data.store.ThemeSetting
@@ -91,9 +92,11 @@ import cn.edu.haut.hautbox.ui.theme.HautBoxTheme
 import cn.edu.haut.hautbox.ui.theme.LocalHautTokens
 import cn.edu.haut.hautbox.wifi.WifiAuthService
 import cn.edu.haut.hautbox.wifi.WifiGuardState
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 import java.time.LocalDateTime
 import java.time.ZoneId
@@ -363,6 +366,42 @@ fun HautMainShell(
         }
     }
 
+    fun exportPoster(currentState: AppUiState, week: Int, darkTheme: Boolean) {
+        val data = currentState.schedule
+        if (data == null || data.courses.isEmpty()) {
+            showMessage("当前暂无课表数据可生成海报")
+            return
+        }
+        scope.launch {
+            val res = withContext(Dispatchers.Default) {
+                runCatching {
+                    val exportDir = File(ctx.cacheDir, "exports").apply { mkdirs() }
+                    val file = File(exportDir, "haut-schedule-w$week.png")
+                    SchedulePosterRenderer.renderToPngFile(
+                        data = data,
+                        week = week,
+                        periods = currentState.periods,
+                        termStartOverride = currentState.termStartOverride,
+                        isDark = darkTheme,
+                        outputFile = file,
+                    )
+                }
+            }
+            res.onSuccess { file ->
+                val uri = FileProvider.getUriForFile(ctx, "${ctx.packageName}.fileprovider", file)
+                val intent = Intent(Intent.ACTION_SEND).apply {
+                    type = "image/png"
+                    putExtra(Intent.EXTRA_STREAM, uri)
+                    putExtra(Intent.EXTRA_SUBJECT, "HAUT BOX 第 $week 周课表")
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+                ctx.startActivity(Intent.createChooser(intent, "保存或分享高清周课表海报"))
+            }.onFailure {
+                showMessage("生成海报失败：${it.message ?: "未知错误"}")
+            }
+        }
+    }
+
     fun exportBackup() {
         runCatching {
             val json = repo.exportBackupJson()
@@ -624,6 +663,7 @@ fun HautMainShell(
                                             }
                                         },
                                         onExportIcs = { exportIcs(state) },
+                                        onExportPoster = { week -> exportPoster(state, week, t.isDark) },
                                         nowDate = nowDateTime.toLocalDate(),
                                         nowTime = nowDateTime.toLocalTime(),
                                     )
@@ -670,7 +710,32 @@ fun HautMainShell(
                                             if (on) onRequestNotificationPermission()
                                             repo.setClassRemind(on)
                                         },
+                                        onSetAutoDnd = { on ->
+                                            val ok = repo.setAutoDnd(on)
+                                            if (!ok) {
+                                                showMessage("请在系统设置中授予 HAUT BOX 勿扰控制权后再开启")
+                                            } else {
+                                                showMessage(if (on) "已开启上课自动勿扰（下课恢复）" else "已关闭上课自动勿扰")
+                                            }
+                                        },
                                         onSetTermStartOverride = { repo.setTermStartOverride(it) },
+                                        onAddDateRemap = { d, dow, note ->
+                                            repo.addDateRemap(d, dow, note)
+                                            showMessage("已保存调休规则：$d")
+                                        },
+                                        onRemoveDateRemap = { d ->
+                                            val removed = repo.removeDateRemap(d)
+                                            if (removed != null) {
+                                                showUndoMessage("已移除调休规则 ${removed.dateYmd}") {
+                                                    repo.addDateRemap(removed.dateYmd, removed.targetDayOfWeek, removed.note)
+                                                }
+                                            }
+                                        },
+                                        onSaveWebDavConfig = { u, user, p, path ->
+                                            repo.saveWebDavConfig(u, user, p, path)
+                                        },
+                                        onUploadWebDav = { repo.uploadBackupToWebDav() },
+                                        onRestoreWebDav = { repo.restoreBackupFromWebDav() },
                                         onLoadDemo = {
                                             repo.enterDemoMode()
                                             tabIndex = 0

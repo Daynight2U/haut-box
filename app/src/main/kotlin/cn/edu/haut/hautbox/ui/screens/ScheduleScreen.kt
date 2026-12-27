@@ -107,6 +107,7 @@ fun ScheduleScreen(
     onDeleteCustomCourse: (String) -> Unit,
     onShareText: (week: Int) -> Unit,
     onExportIcs: () -> Unit,
+    onExportPoster: (week: Int) -> Unit = {},
     nowDate: LocalDate = LocalDate.now(),
     nowTime: LocalTime = LocalTime.now(),
 ) {
@@ -524,6 +525,10 @@ fun ScheduleScreen(
             onShareText = {
                 showShareSheet = false
                 onShareText(weekShown)
+            },
+            onExportPoster = {
+                showShareSheet = false
+                onExportPoster(weekShown)
             },
             onExportIcs = {
                 showShareSheet = false
@@ -1363,6 +1368,7 @@ private fun EditOrAddCourseSheet(
 private fun ShareScheduleSheet(
     week: Int,
     onShareText: () -> Unit,
+    onExportPoster: () -> Unit,
     onExportIcs: () -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -1381,15 +1387,19 @@ private fun ShareScheduleSheet(
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             Text(text = "分享与导出课表", fontSize = 18.sp, fontWeight = FontWeight.Bold, color = t.textPrimary)
-            Text(text = "可将第 $week 周课表发给好友，或导出标准 .ics 导入手机系统日历。", fontSize = 12.sp, color = t.textTertiary)
+            Text(text = "可生成高清课表长图、发文本给好友，或导出标准 .ics 导入手机系统日历。", fontSize = 12.sp, color = t.textTertiary)
             Spacer(modifier = Modifier.height(4.dp))
+            GlassCard(radius = 18.dp, padding = PaddingValues(15.dp), accentTint = t.secondary, onClick = onExportPoster) {
+                Text(text = "生成高清周课表海报 (.png)", fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = t.secondary)
+                Text(text = "1080P 竖版纯净海报（无导航栏），可直接存相册或发朋友圈", fontSize = 12.sp, color = t.textSecondary)
+            }
             GlassCard(radius = 18.dp, padding = PaddingValues(15.dp), onClick = onShareText) {
                 Text(text = "分享第 $week 周文本课表", fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = t.textPrimary)
                 Text(text = "生成整洁的每日节次与教室清单，一键发送微信 / QQ", fontSize = 12.sp, color = t.textSecondary)
             }
             GlassCard(radius = 18.dp, padding = PaddingValues(15.dp), accentTint = t.primary, onClick = onExportIcs) {
                 Text(text = "导出整学期日历 (.ics)", fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = t.primary)
-                Text(text = "标准 RFC 5545 日历文件，直接导入小米 / OPPO / 苹果日历", fontSize = 12.sp, color = t.textSecondary)
+                Text(text = "标准 RFC 5545 日历文件（含课程/考试/DDL 与提前提醒）", fontSize = 12.sp, color = t.textSecondary)
             }
         }
     }

@@ -19,6 +19,7 @@ class WidgetData private constructor(
     val periods: List<Pair<String, String>>,
     val courses: List<CourseSnap>,
     val skippedKeys: Set<String> = emptySet(),
+    val remaps: Map<String, Int> = emptyMap(),
 ) {
     data class CourseSnap(
         val id: String = "",
@@ -49,6 +50,17 @@ class WidgetData private constructor(
         return days / 7 + 1
     }
 
+    private fun effectiveWeekday(day: Calendar): Int? {
+        if (remaps.isNotEmpty()) {
+            val ymd = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(day.time)
+            val mapped = remaps[ymd]
+            if (mapped != null) {
+                return if (mapped in 1..7) mapped else null
+            }
+        }
+        return day.get(Calendar.DAY_OF_WEEK).let { if (it == Calendar.SUNDAY) 7 else it - 1 }
+    }
+
     private fun isSkipped(day: Calendar, courseId: String): Boolean {
         if (courseId.isEmpty() || skippedKeys.isEmpty()) return false
         val ymd = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(day.time)
@@ -62,7 +74,7 @@ class WidgetData private constructor(
             val day = (base.clone() as Calendar).apply { add(Calendar.DAY_OF_YEAR, offset) }
             val week = weekOf(day)
             if (week <= 0 || week > 30) continue
-            val weekday = day.get(Calendar.DAY_OF_WEEK).let { if (it == Calendar.SUNDAY) 7 else it - 1 }
+            val weekday = effectiveWeekday(day) ?: continue
             for (c in courses) {
                 if (c.day != weekday) continue
                 if (c.weeks.isNotEmpty() && !c.weeks.contains(week)) continue
@@ -81,7 +93,7 @@ class WidgetData private constructor(
         val base = atMidnight(now)
         val week = weekOf(base)
         if (week <= 0) return emptyList()
-        val weekday = base.get(Calendar.DAY_OF_WEEK).let { if (it == Calendar.SUNDAY) 7 else it - 1 }
+        val weekday = effectiveWeekday(base) ?: return emptyList()
         return courses
             .filter { it.day == weekday && (it.weeks.isEmpty() || it.weeks.contains(week)) && !isSkipped(base, it.id) }
             .sortedBy { it.start }
@@ -133,12 +145,17 @@ class WidgetData private constructor(
             periods: List<Pair<String, String>>,
             courses: List<Course>,
             skippedKeys: Set<String> = emptySet(),
+            remaps: Map<String, Int> = emptyMap(),
         ) {
+            val remapObj = JSONObject().apply {
+                for ((k, v) in remaps) put(k, v)
+            }
             val payload = JSONObject()
                 .put("student", student)
                 .put("term", term)
                 .put("termStart", termStartYmd)
                 .put("skipped", JSONArray(skippedKeys.sorted()))
+                .put("remaps", remapObj)
                 .put(
                     "periods",
                     JSONArray().apply {
@@ -222,6 +239,17 @@ class WidgetData private constructor(
                 }
             }
 
+            val remaps = HashMap<String, Int>()
+            val ro = o.optJSONObject("remaps")
+            if (ro != null) {
+                val keys = ro.keys()
+                while (keys.hasNext()) {
+                    val k = keys.next()
+                    val v = ro.optInt(k, -1)
+                    if (v in 0..7) remaps[k] = v
+                }
+            }
+
             return WidgetData(
                 student = o.optString("student", ""),
                 term = o.optString("term", ""),
@@ -229,6 +257,7 @@ class WidgetData private constructor(
                 periods = periods.ifEmpty { PeriodTimes.defaults },
                 courses = courses,
                 skippedKeys = skipped,
+                remaps = remaps,
             )
         }
     }

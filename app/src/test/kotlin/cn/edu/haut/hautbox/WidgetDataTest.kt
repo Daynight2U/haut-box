@@ -82,4 +82,40 @@ class WidgetDataTest {
         assertEquals(2, todayW2.size)
         assertEquals("数据结构", todayW2[0].name)
     }
+
+    @Test
+    fun dateRemapsSupportHolidayOffAndWeekdaySubstitution() {
+        val json = """
+            {
+              "student": "张同学",
+              "term": "2026-2027 第一学期",
+              "termStart": "2026-08-31",
+              "remaps": {
+                "2026-08-31": 0,
+                "2026-09-06": 1
+              },
+              "periods": [["08:30","09:15"],["09:20","10:05"]],
+              "courses": [
+                {"id":"c1","n":"数据结构","r":"莲4-214","d":1,"s":1,"e":2,"w":[1,2]}
+              ]
+            }
+        """.trimIndent()
+
+        val data = WidgetData.parse(json)
+        // 周一被设为放假 (0) -> 当日无课
+        val holidayMonday = Calendar.getInstance().apply {
+            set(2026, Calendar.AUGUST, 31, 8, 0, 0)
+            set(Calendar.MILLISECOND, 0)
+        }
+        assertEquals(0, data.today(holidayMonday).size)
+
+        // 周日被调休按周一 (1) 上课 -> 出现数据结构
+        val makeupSunday = Calendar.getInstance().apply {
+            set(2026, Calendar.SEPTEMBER, 6, 8, 0, 0)
+            set(Calendar.MILLISECOND, 0)
+        }
+        val sundayClasses = data.today(makeupSunday)
+        assertEquals(1, sundayClasses.size)
+        assertEquals("数据结构", sundayClasses[0].name)
+    }
 }

@@ -3,19 +3,24 @@ package cn.edu.haut.hautbox
 import cn.edu.haut.hautbox.core.calendar.PeriodTimes
 import cn.edu.haut.hautbox.data.campus.BackupPayload
 import cn.edu.haut.hautbox.data.campus.CampusDirectory
+import cn.edu.haut.hautbox.data.campus.DateRemap
+import cn.edu.haut.hautbox.data.campus.DateRemapStore
 import cn.edu.haut.hautbox.data.campus.DeadlineItem
 import cn.edu.haut.hautbox.data.campus.DeadlineStore
 import cn.edu.haut.hautbox.data.campus.DeadlineUrgency
 import cn.edu.haut.hautbox.data.campus.FocusAnalyzer
 import cn.edu.haut.hautbox.data.campus.FocusSession
 import cn.edu.haut.hautbox.data.campus.GpaSimulator
+import cn.edu.haut.hautbox.data.campus.GradeAnalytics
 import cn.edu.haut.hautbox.data.campus.HautLibraryOpacClient
 import cn.edu.haut.hautbox.data.campus.LocalBackupManager
 import cn.edu.haut.hautbox.data.campus.PlannedCourse
 import cn.edu.haut.hautbox.data.campus.ScheduleExporter
 import cn.edu.haut.hautbox.data.campus.UtilityMeterRecord
+import cn.edu.haut.hautbox.data.campus.WebDavBackupClient
 import cn.edu.haut.hautbox.data.demo.DemoData
 import cn.edu.haut.hautbox.data.model.Course
+import cn.edu.haut.hautbox.data.model.GradeItem
 import cn.edu.haut.hautbox.data.model.GradeSummary
 import cn.edu.haut.hautbox.data.store.CourseOverride
 import cn.edu.haut.hautbox.ui.state.FocusTimerController
@@ -214,6 +219,7 @@ class GpaAndScheduleExtrasTest {
             focusSessions = listOf(FocusSession("f1", "高数", 25, 2000L)),
             savedBooks = HautLibraryOpacClient.demoBooks().take(1),
             librarySearchHistory = listOf("数据结构", "算法导论"),
+            dateRemaps = listOf(DateRemap("2026-10-10", 3, "国庆调休")),
         )
         val json = LocalBackupManager.exportJson(payload)
         assertFalse(json.contains("password", ignoreCase = true))
@@ -226,5 +232,52 @@ class GpaAndScheduleExtrasTest {
         assertEquals(3, restored.deadlines.size)
         assertEquals(1, restored.savedBooks.size)
         assertEquals(listOf("数据结构", "算法导论"), restored.librarySearchHistory)
+        assertEquals(1, restored.dateRemaps.size)
+        assertEquals(3, restored.dateRemaps[0].targetDayOfWeek)
+    }
+
+    @Test
+    fun `dateRemapStore resolves holiday and makeup weekday`() {
+        val remaps = listOf(
+            DateRemap("2026-10-01", 0, "国庆"),
+            DateRemap("2026-10-10", 3, "补周三"),
+        )
+        assertNull(DateRemapStore.effectiveWeekday(LocalDate.of(2026, 10, 1), remaps))
+        assertEquals(3, DateRemapStore.effectiveWeekday(LocalDate.of(2026, 10, 10), remaps))
+        assertEquals(2, DateRemapStore.effectiveWeekday(LocalDate.of(2026, 10, 13), remaps))
+
+        val rt = DateRemapStore.decode(DateRemapStore.encode(remaps))
+        assertEquals(2, rt.size)
+        assertTrue(rt[0].isHoliday)
+        assertEquals("调休 · 按周三课表", rt[1].summaryLabel)
+    }
+
+    @Test
+    fun `gradeAnalytics computes score bands and credit buckets`() {
+        val items = listOf(
+            GradeItem("高数", "92", 92.0, 5.0, 4.2, "必修课", courseCode = "M1"),
+            GradeItem("线代", "84", 84.0, 3.0, 3.4, "必修课", courseCode = "M2"),
+            GradeItem("摄影", "95", 95.0, 2.0, 4.5, "选修课", courseCode = "E1"),
+            GradeItem("金工实习", "78", 78.0, 2.0, 2.8, "实践环节", courseCode = "P1"),
+        )
+        val summary = GradeAnalytics.compute(items)
+        assertEquals(4, summary.totalNumeric)
+        assertEquals(50, summary.excellentRate) // 2 of 4 are 90+
+        assertEquals(2, summary.bands.first { it.label == "90+" }.count)
+        assertEquals(1, summary.bands.first { it.label == "80-89" }.count)
+        assertEquals(8.0, summary.buckets.first { it.label == "必修" }.credits, 0.01)
+        assertEquals(2.0, summary.buckets.first { it.label == "选修" }.credits, 0.01)
+        assertEquals(2.0, summary.buckets.first { it.label == "实践/其他" }.credits, 0.01)
+    }
+
+    @Test
+    fun `webDavBackupClient resolves target URL and Basic Auth header`() {
+        assertEquals(
+            "https://dav.jianguoyun.com/dav/haut-box/backup.json",
+            WebDavBackupClient.resolveTargetUrl("https://dav.jianguoyun.com/dav/", "/haut-box/backup.json"),
+        )
+        val header = WebDavBackupClient.buildBasicAuthHeader("user@haut.edu.cn", "secret123")
+        assertTrue(header.startsWith("Basic "))
+        assertEquals("Basic dXNlckBoYXV0LmVkdS5jbjpzZWNyZXQxMjM=", header)
     }
 }

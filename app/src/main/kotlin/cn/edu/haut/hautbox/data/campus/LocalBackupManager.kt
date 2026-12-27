@@ -23,6 +23,7 @@ data class BackupPayload(
     val focusSessions: List<FocusSession>,
     val savedBooks: List<CatalogBook>,
     val librarySearchHistory: List<String>,
+    val dateRemaps: List<DateRemap> = emptyList(),
 )
 
 object LocalBackupManager {
@@ -44,6 +45,7 @@ object LocalBackupManager {
             .put("focusSessions", JSONArray().apply { payload.focusSessions.forEach { put(it.toJson()) } })
             .put("librarySearchHistory", JSONArray(payload.librarySearchHistory))
             .put("savedBooks", encodeBooks(payload.savedBooks))
+            .put("dateRemaps", JSONArray().apply { payload.dateRemaps.forEach { put(it.toJson()) } })
         return root.toString(2)
     }
 
@@ -101,6 +103,12 @@ object LocalBackupManager {
             }
         }
         val books = decodeBooks(root.optJSONArray("savedBooks"))
+        val remaps = buildList {
+            val arr = root.optJSONArray("dateRemaps") ?: JSONArray()
+            for (i in 0 until arr.length()) {
+                DateRemap.fromJson(arr.getJSONObject(i))?.let { add(it) }
+            }
+        }
 
         BackupPayload(
             schemaVersion = version,
@@ -115,6 +123,7 @@ object LocalBackupManager {
             focusSessions = focuses,
             savedBooks = books,
             librarySearchHistory = history,
+            dateRemaps = remaps,
         )
     }
 

@@ -18,6 +18,8 @@ import cn.edu.haut.hautbox.data.cache.JsonCache
 import cn.edu.haut.hautbox.data.campus.BackupPayload
 import cn.edu.haut.hautbox.data.campus.BookHolding
 import cn.edu.haut.hautbox.data.campus.CatalogBook
+import cn.edu.haut.hautbox.data.campus.DateRemap
+import cn.edu.haut.hautbox.data.campus.DateRemapStore
 import cn.edu.haut.hautbox.data.campus.DeadlineItem
 import cn.edu.haut.hautbox.data.campus.DeadlineStore
 import cn.edu.haut.hautbox.data.campus.FocusAnalyzer
@@ -25,6 +27,8 @@ import cn.edu.haut.hautbox.data.campus.FocusSession
 import cn.edu.haut.hautbox.data.campus.LocalBackupManager
 import cn.edu.haut.hautbox.data.campus.UtilityMeterRecord
 import cn.edu.haut.hautbox.data.campus.WanxiaoUtilityClient
+import cn.edu.haut.hautbox.data.campus.WebDavBackupClient
+import cn.edu.haut.hautbox.data.campus.WebDavConfig
 import cn.edu.haut.hautbox.data.demo.DemoData
 import cn.edu.haut.hautbox.ui.state.FocusTimerSnapshot
 import cn.edu.haut.hautbox.data.model.Course
@@ -149,14 +153,20 @@ data class AppUiState(
     val periods: List<Pair<String, String>> = PeriodTimes.defaults,
     val termStartOverride: LocalDate? = null,
     val classRemind: Boolean = true,
+    val autoDnd: Boolean = false,
     val skippedClassKeys: Set<String> = emptySet(),
     val overriddenCourseIds: Set<String> = emptySet(),
+    val dateRemaps: List<DateRemap> = emptyList(),
     val utilityAccount: String = "",
     val utilityRecords: List<UtilityMeterRecord> = emptyList(),
     val focusSessions: List<FocusSession> = emptyList(),
     val deadlines: List<DeadlineItem> = emptyList(),
     val librarySearchHistory: List<String> = emptyList(),
     val savedBooks: List<CatalogBook> = emptyList(),
+    val webdavUrl: String = "",
+    val webdavUser: String = "",
+    val webdavPass: String = "",
+    val webdavPath: String = WebDavConfig.DEFAULT_REMOTE_PATH,
     val wifiSsid: String = "",
     val wifiUser: String = "",
     val wifiPass: String = "",
@@ -227,15 +237,22 @@ class HautRepository(context: Context) {
             runCatching { LocalDate.parse(it) }.getOrNull()
         }
         val classRemind = prefs.getBoolean("classRemind", true)
+        val autoDnd = ClassReminder.isAutoDndEnabled(appCtx) && ClassReminder.hasDndPolicyAccess(appCtx)
         customCourses = loadCustomCourses()
         courseOverrides = loadOverrides()
         val skipped = prefs.getStringSet("skippedClassKeys", emptySet()).orEmpty().toSet()
+        val remaps = DateRemapStore.loadFromPrefs(prefs)
         val utilAcc = prefs.getString("utilityAccount", "").orEmpty()
         val utilRecs = loadUtilityRecords()
         val focusList = FocusAnalyzer.loadFromPrefs(prefs)
         val deadlineList = DeadlineStore.loadFromPrefs(prefs)
         val libHistory = loadStringList("librarySearchHistory")
         val savedBooks = loadSavedBooks()
+        val webdavUrl = prefs.getString("webdavUrl", "").orEmpty()
+        val webdavUser = prefs.getString("webdavUser", "").orEmpty()
+        val webdavPass = secure.getString("webdav_pass").orEmpty()
+        val webdavPath = prefs.getString("webdavPath", WebDavConfig.DEFAULT_REMOTE_PATH).orEmpty()
+            .ifBlank { WebDavConfig.DEFAULT_REMOTE_PATH }
 
         val savedStudentId = prefs.getString("studentId", null)
         val savedStudentName = prefs.getString("studentName", null)
@@ -253,14 +270,20 @@ class HautRepository(context: Context) {
                 periods = periods,
                 termStartOverride = overrideDate,
                 classRemind = classRemind,
+                autoDnd = autoDnd,
                 skippedClassKeys = skipped,
                 overriddenCourseIds = courseOverrides.keys.toSet(),
+                dateRemaps = remaps,
                 utilityAccount = utilAcc,
                 utilityRecords = utilRecs,
                 focusSessions = focusList,
                 deadlines = deadlineList,
                 librarySearchHistory = libHistory,
                 savedBooks = savedBooks,
+                webdavUrl = webdavUrl,
+                webdavUser = webdavUser,
+                webdavPass = webdavPass,
+                webdavPath = webdavPath,
                 wifiSsid = wifiCfg.ssid,
                 wifiUser = wifiCfg.user.ifEmpty { savedStudentId.orEmpty() },
                 wifiPass = wifiCfg.pass,
@@ -839,6 +862,78 @@ class HautRepository(context: Context) {
         _state.update { it.copy(deadlines = updated) }
     }
 
+    // ---------------------------------------------------------------- 调休补课映射与自动勿扰
+    fun addDateRemap(dateYmd: String, targetDayOfWeek: Int, note: String = "") {
+        val cleanDate = dateYmd.trim()
+        if (cleanDate.length != 10 || targetDayOfWeek !in 0..7) return
+        val item = DateRemap(cleanDate, targetDayOfWeek, note.trim())
+        val updated = (_state.value.dateRemaps.filterNot { it.dateYmd == cleanDate } + item)
+            .sortedBy { it.dateYmd }
+            .take(60)
+        DateRemapStore.saveToPrefs(prefs, updated)
+        _state.update { it.copy(dateRemaps = updated) }
+        val sch = _state.value.schedule
+        val t = _state.value.activeTerm
+        if (sch != null && t != null) pushWidgetSnapshot(sch, t)
+    }
+
+    fun removeDateRemap(dateYmd: String): DateRemap? {
+        val removed = _state.value.dateRemaps.firstOrNull { it.dateYmd == dateYmd } ?: return null
+        val updated = _state.value.dateRemaps.filterNot { it.dateYmd == dateYmd }
+        DateRemapStore.saveToPrefs(prefs, updated)
+        _state.update { it.copy(dateRemaps = updated) }
+        val sch = _state.value.schedule
+        val t = _state.value.activeTerm
+        if (sch != null && t != null) pushWidgetSnapshot(sch, t)
+        return removed
+    }
+
+    fun setAutoDnd(enabled: Boolean): Boolean {
+        if (enabled && !ClassReminder.hasDndPolicyAccess(appCtx)) {
+            ClassReminder.openDndPolicySettings(appCtx)
+            return false
+        }
+        ClassReminder.setAutoDndEnabled(appCtx, enabled)
+        _state.update { it.copy(autoDnd = enabled) }
+        return true
+    }
+
+    // ---------------------------------------------------------------- WebDAV 云端备份
+    fun saveWebDavConfig(url: String, user: String, pass: String, path: String) {
+        val cleanUrl = url.trim()
+        val cleanUser = user.trim()
+        val cleanPath = path.trim().ifBlank { WebDavConfig.DEFAULT_REMOTE_PATH }
+        prefs.edit()
+            .putString("webdavUrl", cleanUrl)
+            .putString("webdavUser", cleanUser)
+            .putString("webdavPath", cleanPath)
+            .apply()
+        if (pass.isEmpty()) secure.remove("webdav_pass") else secure.putString("webdav_pass", pass)
+        _state.update {
+            it.copy(
+                webdavUrl = cleanUrl,
+                webdavUser = cleanUser,
+                webdavPass = pass,
+                webdavPath = cleanPath,
+            )
+        }
+    }
+
+    suspend fun uploadBackupToWebDav(): Result<String> {
+        val s = _state.value
+        val cfg = WebDavConfig(s.webdavUrl, s.webdavUser, s.webdavPass, s.webdavPath)
+        val payload = exportBackupJson()
+        return withContext(Dispatchers.IO) { WebDavBackupClient.uploadBackup(cfg, payload) }
+    }
+
+    suspend fun restoreBackupFromWebDav(): Result<String> {
+        val s = _state.value
+        val cfg = WebDavConfig(s.webdavUrl, s.webdavUser, s.webdavPass, s.webdavPath)
+        val raw = withContext(Dispatchers.IO) { WebDavBackupClient.downloadBackup(cfg) }
+            .getOrElse { return Result.failure(it) }
+        return importBackupJson(raw)
+    }
+
     // ---------------------------------------------------------------- 本地 JSON 换机备份与恢复
     fun exportBackupJson(): String {
         val s = _state.value
@@ -855,6 +950,7 @@ class HautRepository(context: Context) {
             focusSessions = s.focusSessions,
             savedBooks = s.savedBooks,
             librarySearchHistory = s.librarySearchHistory,
+            dateRemaps = s.dateRemaps,
         )
         return LocalBackupManager.exportJson(payload)
     }
@@ -876,6 +972,7 @@ class HautRepository(context: Context) {
         saveOverrides(courseOverrides)
         prefs.edit().putStringSet("skippedClassKeys", p.skippedClassKeys).apply()
         DeadlineStore.saveToPrefs(prefs, p.deadlines)
+        DateRemapStore.saveToPrefs(prefs, p.dateRemaps)
         saveUtilityRecords(p.utilityRecords)
         FocusAnalyzer.saveToPrefs(prefs, p.focusSessions)
         saveBooksList(p.savedBooks)
@@ -887,6 +984,7 @@ class HautRepository(context: Context) {
                 termStartOverride = p.termStartOverride,
                 overriddenCourseIds = courseOverrides.keys.toSet(),
                 skippedClassKeys = p.skippedClassKeys,
+                dateRemaps = p.dateRemaps,
                 deadlines = p.deadlines,
                 utilityRecords = p.utilityRecords,
                 focusSessions = p.focusSessions,
@@ -896,7 +994,7 @@ class HautRepository(context: Context) {
         }
         reapplyScheduleWithCustom()
         return Result.success(
-            "已恢复：${p.customCourses.size} 门自定义课 · ${p.deadlines.size} 条 DDL · ${p.utilityRecords.size} 条水电 · ${p.savedBooks.size} 本收藏",
+            "已恢复：${p.customCourses.size} 门自定义课 · ${p.deadlines.size} 条 DDL · ${p.dateRemaps.size} 条调休 · ${p.savedBooks.size} 本收藏",
         )
     }
 
@@ -1211,6 +1309,7 @@ class HautRepository(context: Context) {
             periods = _state.value.periods,
             courses = data.courses,
             skippedKeys = _state.value.skippedClassKeys,
+            remaps = _state.value.dateRemaps.associate { it.dateYmd to it.targetDayOfWeek },
         )
         WidgetRenderer.updateAll(appCtx)
         ClassReminder.reschedule(appCtx)

@@ -23,16 +23,22 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -44,20 +50,26 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import cn.edu.haut.hautbox.BuildConfig
+import cn.edu.haut.hautbox.core.calendar.PeriodTimes
 import cn.edu.haut.hautbox.core.calendar.TermCalendar
+import cn.edu.haut.hautbox.data.campus.DateRemap
 import cn.edu.haut.hautbox.data.campus.FocusAnalyzer
 import cn.edu.haut.hautbox.data.campus.WanxiaoUtilityClient
+import cn.edu.haut.hautbox.data.campus.WebDavConfig
 import cn.edu.haut.hautbox.data.model.Term
 import cn.edu.haut.hautbox.data.store.AppUiState
 import cn.edu.haut.hautbox.data.store.ThemeSetting
 import cn.edu.haut.hautbox.data.store.VisualStyle
 import cn.edu.haut.hautbox.ui.components.BentoTileCard
 import cn.edu.haut.hautbox.ui.components.GlassCard
+import cn.edu.haut.hautbox.ui.components.GlassPillButton
 import cn.edu.haut.hautbox.ui.components.PageTopPadding
+import cn.edu.haut.hautbox.ui.components.PrimaryGradientButton
 import cn.edu.haut.hautbox.ui.components.SectionEyebrow
 import cn.edu.haut.hautbox.ui.icons.HautIcons
 import cn.edu.haut.hautbox.ui.theme.LocalHautTokens
 import cn.edu.haut.hautbox.wifi.WifiGuardState
+import kotlinx.coroutines.launch
 import java.time.DayOfWeek
 import java.time.LocalDate
 import java.time.temporal.TemporalAdjusters
@@ -82,7 +94,13 @@ fun CampusHubScreen(
     onSetStyle: (VisualStyle) -> Unit,
     onSetBlurTier: (Int) -> Unit,
     onSetClassRemind: (Boolean) -> Unit,
+    onSetAutoDnd: (Boolean) -> Unit = {},
     onSetTermStartOverride: (LocalDate?) -> Unit,
+    onAddDateRemap: (dateYmd: String, targetDow: Int, note: String) -> Unit = { _, _, _ -> },
+    onRemoveDateRemap: (dateYmd: String) -> Unit = {},
+    onSaveWebDavConfig: (url: String, user: String, pass: String, path: String) -> Unit = { _, _, _, _ -> },
+    onUploadWebDav: suspend () -> Result<String> = { Result.success("已备份") },
+    onRestoreWebDav: suspend () -> Result<String> = { Result.success("已恢复") },
     onLoadDemo: () -> Unit,
     onClearCache: () -> Unit,
     onLogout: () -> Unit,
@@ -92,6 +110,8 @@ fun CampusHubScreen(
     var showLogoutConfirm by remember { mutableStateOf(false) }
     var showWidgetGuide by remember { mutableStateOf(false) }
     var showCalendarSheet by remember { mutableStateOf(false) }
+    var showRemapSheet by remember { mutableStateOf(false) }
+    var showWebDavSheet by remember { mutableStateOf(false) }
 
     val displayName = state.studentName ?: if (state.demoMode) "演示同学" else "未登录"
     val studentMeta = buildString {
@@ -357,6 +377,21 @@ fun CampusHubScreen(
                         onCheckedChange = onSetClassRemind,
                     )
                     RowDivider(indentStart = 50.dp)
+                    SwitchActionRow(
+                        icon = HautIcons.Lock,
+                        title = "上课自动勿扰（下课恢复）",
+                        subtitle = "上课前 1 分钟自动切勿扰，需授予系统勿扰控制权",
+                        checked = state.autoDnd,
+                        onCheckedChange = onSetAutoDnd,
+                    )
+                    RowDivider(indentStart = 50.dp)
+                    NavActionRow(
+                        icon = HautIcons.Repeat,
+                        title = "节假日调休与补课规则",
+                        subtitle = if (state.dateRemaps.isEmpty()) "支持设置放假停课或「周日补周三课」联动小组件" else "已配置 ${state.dateRemaps.size} 条调休规则",
+                        onClick = { showRemapSheet = true },
+                    )
+                    RowDivider(indentStart = 50.dp)
                     NavActionRow(
                         icon = HautIcons.Exam,
                         title = "DDL 作业与待办倒计时",
@@ -384,6 +419,13 @@ fun CampusHubScreen(
             item {
                 SectionEyebrow("数据与关于")
                 GlassCard(radius = 22.dp, padding = PaddingValues(vertical = 4.dp)) {
+                    NavActionRow(
+                        icon = HautIcons.ExternalLink,
+                        title = "WebDAV 云端备份（坚果云 / Alist）",
+                        subtitle = if (state.webdavUrl.isNotBlank()) "已配置：${state.webdavUrl}" else "零三方服务器，直连你的个人云盘同步",
+                        onClick = { showWebDavSheet = true },
+                    )
+                    RowDivider(indentStart = 50.dp)
                     NavActionRow(
                         icon = HautIcons.Share,
                         title = "导出本地备份 (.json)",
@@ -455,6 +497,29 @@ fun CampusHubScreen(
                 showCalendarSheet = false
             },
             onDismiss = { showCalendarSheet = false },
+        )
+    }
+
+    if (showRemapSheet) {
+        DateRemapSheet(
+            remaps = state.dateRemaps,
+            defaultDate = nowDate.toString(),
+            onAdd = onAddDateRemap,
+            onRemove = onRemoveDateRemap,
+            onDismiss = { showRemapSheet = false },
+        )
+    }
+
+    if (showWebDavSheet) {
+        WebDavBackupSheet(
+            initialUrl = state.webdavUrl,
+            initialUser = state.webdavUser,
+            initialPass = state.webdavPass,
+            initialPath = state.webdavPath,
+            onSave = onSaveWebDavConfig,
+            onUpload = onUploadWebDav,
+            onRestore = onRestoreWebDav,
+            onDismiss = { showWebDavSheet = false },
         )
     }
 }
@@ -683,6 +748,262 @@ private fun TermStartCalibrateSheet(
                     text = "将本周设为第 1 周 ($todayMonday)",
                     fontSize = 13.5.sp,
                     color = t.textSecondary,
+                )
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun DateRemapSheet(
+    remaps: List<DateRemap>,
+    defaultDate: String,
+    onAdd: (dateYmd: String, targetDow: Int, note: String) -> Unit,
+    onRemove: (dateYmd: String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val t = LocalHautTokens.current
+    var dateInput by remember { mutableStateOf(defaultDate) }
+    var targetDow by remember { mutableIntStateOf(0) } // 0=放假, 1..7=按周X
+    var noteInput by remember { mutableStateOf("") }
+    var err by remember { mutableStateOf<String?>(null) }
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        containerColor = if (t.isDark) Color(0xFF10192E) else Color(0xFFFDFEFF),
+        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 26.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Text(text = "节假日调休与补课规则", fontSize = 18.sp, fontWeight = FontWeight.Bold, color = t.textPrimary)
+            Text(
+                text = "设置后将自动同步「今天」、桌面小组件与 12 分钟闹钟（如：周日补周三课，或法定节假日全天停课）。",
+                fontSize = 12.sp,
+                color = t.textTertiary,
+            )
+            OutlinedTextField(
+                value = dateInput,
+                onValueChange = { dateInput = it; err = null },
+                label = { Text("日期 (YYYY-MM-DD)") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(14.dp),
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+            ) {
+                val opts = listOf(0 to "放假") + (1..7).map { it to "周${PeriodTimes.weekLabels[it - 1]}" }
+                for ((v, lbl) in opts.take(4)) {
+                    val sel = targetDow == v
+                    Surface(
+                        onClick = { targetDow = v },
+                        modifier = Modifier.weight(1f),
+                        shape = CircleShape,
+                        color = if (sel) t.primary.copy(alpha = 0.2f) else t.well,
+                    ) {
+                        Box(modifier = Modifier.padding(vertical = 7.dp), contentAlignment = Alignment.Center) {
+                            Text(text = lbl, fontSize = 11.5.sp, color = if (sel) t.primary else t.textSecondary)
+                        }
+                    }
+                }
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+            ) {
+                val opts = (4..7).map { it to "周${PeriodTimes.weekLabels[it - 1]}" }
+                for ((v, lbl) in opts) {
+                    val sel = targetDow == v
+                    Surface(
+                        onClick = { targetDow = v },
+                        modifier = Modifier.weight(1f),
+                        shape = CircleShape,
+                        color = if (sel) t.primary.copy(alpha = 0.2f) else t.well,
+                    ) {
+                        Box(modifier = Modifier.padding(vertical = 7.dp), contentAlignment = Alignment.Center) {
+                            Text(text = lbl, fontSize = 11.5.sp, color = if (sel) t.primary else t.textSecondary)
+                        }
+                    }
+                }
+            }
+            OutlinedTextField(
+                value = noteInput,
+                onValueChange = { noteInput = it },
+                label = { Text("备注（如：国庆调休，选填）") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(14.dp),
+            )
+            err?.let { Text(text = it, fontSize = 12.sp, color = t.danger) }
+            PrimaryGradientButton(
+                label = "添加调休规则",
+                height = 46.dp,
+                onClick = {
+                    val parsed = runCatching { LocalDate.parse(dateInput.trim()) }.getOrNull()
+                    if (parsed == null) {
+                        err = "日期格式应为 YYYY-MM-DD（如 2026-10-10）"
+                    } else {
+                        onAdd(parsed.toString(), targetDow, noteInput)
+                        noteInput = ""
+                    }
+                },
+            )
+            if (remaps.isNotEmpty()) {
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(text = "已生效规则（${remaps.size}）", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = t.textSecondary)
+                for (r in remaps.take(8)) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(t.well)
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(text = "${r.dateYmd} · ${r.summaryLabel}", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = t.textPrimary)
+                            if (r.note.isNotBlank()) {
+                                Text(text = r.note, fontSize = 11.sp, color = t.textTertiary)
+                            }
+                        }
+                        IconButton(onClick = { onRemove(r.dateYmd) }, modifier = Modifier.size(30.dp)) {
+                            Icon(HautIcons.Trash, "删除", tint = t.textTertiary, modifier = Modifier.size(15.dp))
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun WebDavBackupSheet(
+    initialUrl: String,
+    initialUser: String,
+    initialPass: String,
+    initialPath: String,
+    onSave: (url: String, user: String, pass: String, path: String) -> Unit,
+    onUpload: suspend () -> Result<String>,
+    onRestore: suspend () -> Result<String>,
+    onDismiss: () -> Unit,
+) {
+    val t = LocalHautTokens.current
+    val scope = rememberCoroutineScope()
+    var url by remember { mutableStateOf(initialUrl.ifBlank { "https://dav.jianguoyun.com/dav/" }) }
+    var user by remember { mutableStateOf(initialUser) }
+    var pass by remember { mutableStateOf(initialPass) }
+    var path by remember { mutableStateOf(initialPath.ifBlank { WebDavConfig.DEFAULT_REMOTE_PATH }) }
+    var busy by remember { mutableStateOf(false) }
+    var feedback by remember { mutableStateOf<Pair<Boolean, String>?>(null) }
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        containerColor = if (t.isDark) Color(0xFF10192E) else Color(0xFFFDFEFF),
+        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 26.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Text(text = "WebDAV 云端备份", fontSize = 18.sp, fontWeight = FontWeight.Bold, color = t.textPrimary)
+            Text(
+                text = "直连坚果云 / Alist / Nextcloud；应用密码经 AndroidKeyStore 加密存储，上传的 JSON 备份绝不含密码或 Cookie。",
+                fontSize = 12.sp,
+                color = t.textTertiary,
+            )
+            OutlinedTextField(
+                value = url,
+                onValueChange = { url = it },
+                label = { Text("服务器地址 (HTTPS)") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(14.dp),
+            )
+            OutlinedTextField(
+                value = user,
+                onValueChange = { user = it },
+                label = { Text("WebDAV 账号 / 邮箱") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(14.dp),
+            )
+            OutlinedTextField(
+                value = pass,
+                onValueChange = { pass = it },
+                label = { Text("应用专用密码") },
+                singleLine = true,
+                visualTransformation = PasswordVisualTransformation(),
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(14.dp),
+            )
+            OutlinedTextField(
+                value = path,
+                onValueChange = { path = it },
+                label = { Text("远端文件路径") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(14.dp),
+            )
+            feedback?.let { (ok, msg) ->
+                Text(text = msg, fontSize = 12.sp, color = if (ok) t.success else t.warning)
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                PrimaryGradientButton(
+                    label = if (busy) "同步中..." else "立即备份到云端",
+                    enabled = !busy,
+                    height = 46.dp,
+                    modifier = Modifier.weight(1f),
+                    onClick = {
+                        onSave(url, user, pass, path)
+                        busy = true
+                        feedback = null
+                        scope.launch {
+                            val res = onUpload()
+                            busy = false
+                            feedback = res.fold(
+                                onSuccess = { true to it },
+                                onFailure = { false to (it.message ?: "上传失败") },
+                            )
+                        }
+                    },
+                )
+                GlassPillButton(
+                    label = "云端恢复",
+                    accent = true,
+                    showArrow = false,
+                    onClick = {
+                        if (!busy) {
+                            onSave(url, user, pass, path)
+                            busy = true
+                            feedback = null
+                            scope.launch {
+                                val res = onRestore()
+                                busy = false
+                                feedback = res.fold(
+                                    onSuccess = { true to it },
+                                    onFailure = { false to (it.message ?: "恢复失败") },
+                                )
+                            }
+                        }
+                    },
                 )
             }
         }

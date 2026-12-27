@@ -53,6 +53,8 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import cn.edu.haut.hautbox.data.campus.GradeAnalytics
+import cn.edu.haut.hautbox.data.campus.GradeAnalyticsSummary
 import cn.edu.haut.hautbox.data.model.GradeItem
 import cn.edu.haut.hautbox.data.model.GradeSummary
 import cn.edu.haut.hautbox.data.model.Term
@@ -123,6 +125,7 @@ fun GradeScreen(
     }
 
     val summary = remember(filteredItems) { GradeSummary.of(filteredItems) }
+    val analytics = remember(filteredItems) { GradeAnalytics.compute(filteredItems) }
     val termPoints = remember(options, state.gradesByTerm) {
         options.reversed().mapNotNull { term ->
             val list = state.gradesByTerm[term.key].orEmpty()
@@ -219,6 +222,14 @@ fun GradeScreen(
                             gpaScale4 = gpaScale4,
                             onToggleScale = { gpaScale4 = !gpaScale4 },
                         )
+                    }
+                    if (analytics.totalNumeric >= 3) {
+                        item {
+                            GradeAnalyticsCard(
+                                analytics = analytics,
+                                privacyMask = privacyMask,
+                            )
+                        }
                     }
                     item {
                         Row(
@@ -476,6 +487,116 @@ private fun GpaHeroCard(
                     )
                     Spacer(modifier = Modifier.height(8.dp))
                     GpaSparkline(points = trendPoints)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun GradeAnalyticsCard(
+    analytics: GradeAnalyticsSummary,
+    privacyMask: Boolean,
+) {
+    val t = LocalHautTokens.current
+    val bandColors = listOf(t.success, t.primary, t.secondary, t.warning, t.danger)
+    val bucketColors = listOf(t.primary, t.secondary, t.violet)
+
+    GlassCard(radius = 22.dp, padding = PaddingValues(16.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(text = "分数段与学分结构", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = t.textPrimary)
+            Box(
+                modifier = Modifier
+                    .clip(CircleShape)
+                    .background(t.success.copy(alpha = if (t.isDark) 0.18f else 0.12f))
+                    .padding(horizontal = 9.dp, vertical = 3.dp),
+            ) {
+                Text(
+                    text = if (privacyMask) "优秀率 ••%" else "优秀率 ${analytics.excellentRate}%",
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = t.success,
+                )
+            }
+        }
+        Spacer(modifier = Modifier.height(12.dp))
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(82.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.Bottom,
+        ) {
+            analytics.bands.forEachIndexed { idx, band ->
+                val color = bandColors[idx % bandColors.size]
+                Column(
+                    modifier = Modifier.weight(1f),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Bottom,
+                ) {
+                    Text(
+                        text = if (privacyMask) "•" else "${band.count}",
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = if (band.count > 0) color else t.textTertiary,
+                    )
+                    Spacer(modifier = Modifier.height(3.dp))
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth(0.55f)
+                            .height((5 + band.ratio * 28).dp)
+                            .clip(RoundedCornerShape(topStart = 5.dp, topEnd = 5.dp, bottomStart = 2.dp, bottomEnd = 2.dp))
+                            .background(if (band.count > 0) color else t.well),
+                    )
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(text = band.label, fontSize = 9.5.sp, color = t.textTertiary, maxLines = 1)
+                }
+            }
+        }
+
+        if (analytics.buckets.isNotEmpty()) {
+            Spacer(modifier = Modifier.height(12.dp))
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(8.dp)
+                    .clip(CircleShape)
+                    .background(t.well),
+                horizontalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                analytics.buckets.forEachIndexed { idx, b ->
+                    Box(
+                        modifier = Modifier
+                            .weight(b.ratio.coerceAtLeast(0.05f))
+                            .height(8.dp)
+                            .background(bucketColors[idx % bucketColors.size]),
+                    )
+                }
+            }
+            Spacer(modifier = Modifier.height(8.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                analytics.buckets.forEachIndexed { idx, b ->
+                    val color = bucketColors[idx % bucketColors.size]
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                        Box(
+                            modifier = Modifier
+                                .size(7.dp)
+                                .clip(CircleShape)
+                                .background(color),
+                        )
+                        Text(
+                            text = "${b.label} %.1f".format(b.credits),
+                            fontSize = 11.sp,
+                            color = t.textSecondary,
+                        )
+                    }
                 }
             }
         }

@@ -54,6 +54,7 @@ import androidx.compose.ui.unit.sp
 import cn.edu.haut.hautbox.core.calendar.PeriodTimes
 import cn.edu.haut.hautbox.core.calendar.TermCalendar
 import cn.edu.haut.hautbox.data.campus.CampusDirectory
+import cn.edu.haut.hautbox.data.campus.DateRemapStore
 import cn.edu.haut.hautbox.data.campus.DeadlineStore
 import cn.edu.haut.hautbox.data.campus.DeadlineUrgency
 import cn.edu.haut.hautbox.data.campus.FocusAnalyzer
@@ -116,8 +117,11 @@ fun TodayScreen(
     val selectedWeek = TermCalendar.weekOf(term, now = selectedDate, override = state.termStartOverride) ?: 1
     val allCourses = state.schedule?.courses.orEmpty()
 
-    val selectedDayCourses = remember(allCourses, selectedDate, selectedWeek) {
-        val dow = selectedDate.dayOfWeek.value
+    val selectedRemap = remember(selectedDate, state.dateRemaps) {
+        DateRemapStore.findFor(selectedDate, state.dateRemaps)
+    }
+    val selectedDayCourses = remember(allCourses, selectedDate, selectedWeek, state.dateRemaps) {
+        val dow = DateRemapStore.effectiveWeekday(selectedDate, state.dateRemaps) ?: return@remember emptyList()
         allCourses.filter { it.day == dow && it.activeIn(selectedWeek) }.sortedBy { it.startPeriod }
     }
     val activeSelectedCourses = remember(selectedDayCourses, state.skippedClassKeys, selectedDate) {
@@ -135,8 +139,8 @@ fun TodayScreen(
 
     // 今日实况英雄状态（仅当选中今天或今日课表有正在上/即将开始的课程）
     val todayWeek = TermCalendar.weekOf(term, now = nowDate, override = state.termStartOverride) ?: 1
-    val todayActiveCourses = remember(allCourses, nowDate, todayWeek, state.skippedClassKeys) {
-        val dow = nowDate.dayOfWeek.value
+    val todayActiveCourses = remember(allCourses, nowDate, todayWeek, state.skippedClassKeys, state.dateRemaps) {
+        val dow = DateRemapStore.effectiveWeekday(nowDate, state.dateRemaps) ?: return@remember emptyList()
         allCourses.filter { it.day == dow && it.activeIn(todayWeek) && !state.isSkippedOn(nowDate, it.id) }
             .sortedBy { it.startPeriod }
     }
@@ -218,8 +222,9 @@ fun TodayScreen(
                 val isSelected = d == selectedDate
                 val isToday = d == nowDate
                 val wk = TermCalendar.weekOf(term, now = d, override = state.termStartOverride) ?: 1
-                val count = allCourses.count {
-                    it.day == d.dayOfWeek.value && it.activeIn(wk) && !state.isSkippedOn(d, it.id)
+                val effDow = DateRemapStore.effectiveWeekday(d, state.dateRemaps)
+                val count = if (effDow == null) 0 else allCourses.count {
+                    it.day == effDow && it.activeIn(wk) && !state.isSkippedOn(d, it.id)
                 }
                 val shape = RoundedCornerShape(16.dp)
                 Column(
@@ -307,7 +312,24 @@ fun TodayScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
-                        SectionEyebrow(dayTitle)
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            SectionEyebrow(dayTitle)
+                            selectedRemap?.let { rm ->
+                                Box(
+                                    modifier = Modifier
+                                        .clip(CircleShape)
+                                        .background(t.warning.copy(alpha = if (t.isDark) 0.18f else 0.12f))
+                                        .padding(horizontal = 8.dp, vertical = 2.dp),
+                                ) {
+                                    Text(
+                                        text = rm.summaryLabel,
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = t.warning,
+                                    )
+                                }
+                            }
+                        }
                         TextButton(onClick = onOpenSchedule) {
                             Text(text = "周课表 ›", fontSize = 12.sp, color = t.primary)
                         }
