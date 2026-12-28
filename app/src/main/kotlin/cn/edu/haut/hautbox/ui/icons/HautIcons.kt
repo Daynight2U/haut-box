@@ -1,24 +1,18 @@
 package cn.edu.haut.hautbox.ui.icons
 
-import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.geometry.CornerRadius
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.path
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import kotlin.math.cos
-import kotlin.math.sin
+import cn.edu.haut.hautbox.R
 
 /**
  * 轻量自绘矢量图标库（替代体积庞大的 material-icons-extended，0 额外依赖）。
@@ -592,116 +586,16 @@ object HautIcons {
 }
 
 /**
- * 与 App 图标同源的「Luminous Prism Box」矢量徽标（Compose Canvas 实时绘制，任意分辨率锐利）。
+ * 与 App 桌面图标同源的 Apple Liquid-Glass「HAUT Box」高清徽标。
  */
 @Composable
 fun HautLogoMark(
     modifier: Modifier = Modifier,
-    size: Dp = 84.dp,
+    size: Dp = 88.dp,
 ) {
-    Canvas(modifier = modifier.size(size)) {
-        val w = this.size.width
-        val h = this.size.height
-        val corner = w * 0.24f
-
-        // 1. 圆角深蓝底板 + 光晕
-        drawRoundRect(
-            brush = Brush.linearGradient(
-                colors = listOf(Color(0xFF0A1738), Color(0xFF0F2458), Color(0xFF071028)),
-                start = Offset.Zero,
-                end = Offset(w, h),
-            ),
-            cornerRadius = CornerRadius(corner, corner),
-        )
-        drawRoundRect(
-            brush = Brush.radialGradient(
-                colors = listOf(Color(0x552563EB), Color.Transparent),
-                center = Offset(w * 0.36f, h * 0.26f),
-                radius = w * 0.72f,
-            ),
-            cornerRadius = CornerRadius(corner, corner),
-        )
-        drawRoundRect(
-            color = Color(0x38FFFFFF),
-            style = Stroke(width = w * 0.015f),
-            cornerRadius = CornerRadius(corner, corner),
-        )
-
-        // 2. 棱柱几何体
-        val cx = w * 0.5f
-        val cy = h * 0.51f
-        val r = w * 0.31f
-        val dx = r * cos(Math.toRadians(30.0)).toFloat()
-        val dy = r * sin(Math.toRadians(30.0)).toFloat()
-
-        val t = Offset(cx, cy - r)
-        val tr = Offset(cx + dx, cy - dy)
-        val br = Offset(cx + dx, cy + dy)
-        val b = Offset(cx, cy + r)
-        val bl = Offset(cx - dx, cy + dy)
-        val tl = Offset(cx - dx, cy - dy)
-        val c = Offset(cx, cy - r * 0.02f)
-
-        val leftPath = Path().apply {
-            moveTo(tl.x, tl.y); lineTo(c.x, c.y); lineTo(b.x, b.y); lineTo(bl.x, bl.y); close()
-        }
-        drawPath(
-            path = leftPath,
-            brush = Brush.linearGradient(
-                colors = listOf(Color(0xFF1E40AF), Color(0xFF0F2460)),
-                start = tl,
-                end = b,
-            ),
-        )
-
-        val rightPath = Path().apply {
-            moveTo(c.x, c.y); lineTo(tr.x, tr.y); lineTo(br.x, br.y); lineTo(b.x, b.y); close()
-        }
-        drawPath(
-            path = rightPath,
-            brush = Brush.linearGradient(
-                colors = listOf(Color(0xFF3B82F6), Color(0xFF1D4ED8)),
-                start = c,
-                end = br,
-            ),
-        )
-
-        val topPath = Path().apply {
-            moveTo(t.x, t.y); lineTo(tr.x, tr.y); lineTo(c.x, c.y); lineTo(tl.x, tl.y); close()
-        }
-        drawPath(
-            path = topPath,
-            brush = Brush.linearGradient(
-                colors = listOf(Color(0xFFA5F3FC), Color(0xFF38BDF8), Color(0xFF2563EB)),
-                start = Offset(tl.x, t.y),
-                end = Offset(tr.x, c.y),
-            ),
-        )
-
-        // Y-spine 棱线高光
-        drawLine(Color(0xDCE0F2FE), tl, c, strokeWidth = w * 0.014f, cap = StrokeCap.Round)
-        drawLine(Color(0xDCE0F2FE), c, tr, strokeWidth = w * 0.014f, cap = StrokeCap.Round)
-        drawLine(Color(0xAA93C5FD), c, b, strokeWidth = w * 0.013f, cap = StrokeCap.Round)
-
-        // 3. 建筑感立体 H 徽记
-        val uL = 0.42f
-        val lx = tl.x + (c.x - tl.x) * uL
-        val lyTop = tl.y + (c.y - tl.y) * uL + r * 0.25f
-        val lyBot = bl.y + (b.y - bl.y) * uL - r * 0.17f
-
-        val uR = 0.58f
-        val rx = c.x + (tr.x - c.x) * uR
-        val ryTop = c.y + (tr.y - c.y) * uR + r * 0.25f
-        val ryBot = b.y + (br.y - b.y) * uR - r * 0.17f
-
-        val lyMid = (lyTop + lyBot) * 0.5f
-        val ryMid = (ryTop + ryBot) * 0.5f
-        val cMidY = lyMid + (cx - lx) * (dy / dx)
-        val strokeW = w * 0.036f
-
-        drawLine(Color(0xF0DBEEFF), Offset(lx, lyTop), Offset(lx, lyBot), strokeWidth = strokeW, cap = StrokeCap.Round)
-        drawLine(Color(0xFFF8FAFF), Offset(rx, ryTop), Offset(rx, ryBot), strokeWidth = strokeW, cap = StrokeCap.Round)
-        drawLine(Color(0xF0DBEEFF), Offset(lx, lyMid), Offset(cx, cMidY), strokeWidth = strokeW, cap = StrokeCap.Round)
-        drawLine(Color(0xFFFFFFFF), Offset(cx, cMidY), Offset(rx, ryMid), strokeWidth = strokeW, cap = StrokeCap.Round)
-    }
+    Image(
+        painter = painterResource(R.drawable.img_haut_logo),
+        contentDescription = "HAUT BOX",
+        modifier = modifier.size(size),
+    )
 }

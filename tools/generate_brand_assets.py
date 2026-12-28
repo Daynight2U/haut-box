@@ -1,262 +1,157 @@
-"""Generate HAUT BOX v2.0 Luminous Prism Box brand icons and visual preview sheet.
+"""Generate HAUT BOX Liquid-Glass brand icons, Android adaptive launcher assets, and preview sheet
+from docs/assets/icon_master.jpg.
 
 Outputs:
-  - docs/assets/icon.png (1024x1024 rounded squircle icon for README & showcase)
-  - docs/assets/icon_sheet.png (preview sheet: squircle, circle, dark wallpaper, monochrome)
-  - app/src/main/res/mipmap-xxhdpi/ic_launcher.webp (compact legacy fallback)
-  - app/src/main/res/mipmap-xxhdpi/ic_launcher_round.webp (compact legacy round fallback)
+  - docs/assets/icon.png (1024x1024 transparent-corner Apple superellipse squircle PNG)
+  - docs/assets/icon_sheet.png (preview sheet: squircle & circle on light and dark desktops)
+  - app/src/main/res/drawable-nodpi/ic_launcher_fg_art.webp (324x324 108dp adaptive icon layer)
+  - app/src/main/res/drawable-nodpi/img_haut_logo.webp (256x256 squircle WebP for LoginScreen)
+  - app/src/main/res/mipmap-xxhdpi/ic_launcher.webp (144x144 legacy squircle fallback)
+  - app/src/main/res/mipmap-xxhdpi/ic_launcher_round.webp (144x144 legacy round fallback)
 """
 from __future__ import annotations
 
-import math
 from pathlib import Path
-from PIL import Image, ImageChops, ImageDraw, ImageFilter
+from PIL import Image, ImageDraw, ImageFilter
 
 ROOT = Path(__file__).resolve().parent.parent
 DOCS_ASSETS = ROOT / "docs" / "assets"
 RES = ROOT / "app" / "src" / "main" / "res"
 
 
-def lerp(a: float, b: float, t: float) -> float:
-    return a + (b - a) * t
-
-
-def lerp_color(c1: tuple[int, int, int], c2: tuple[int, int, int], t: float) -> tuple[int, int, int]:
-    t = max(0.0, min(1.0, t))
-    return (
-        int(round(lerp(c1[0], c2[0], t))),
-        int(round(lerp(c1[1], c2[1], t))),
-        int(round(lerp(c1[2], c2[2], t))),
-    )
-
-
-def make_gradient_rect(size: int, c_tl, c_br) -> Image.Image:
-    base = Image.new("RGBA", (size, size))
-    px = base.load()
-    denom = 2.0 * max(1, size - 1)
-    for y in range(size):
-        for x in range(size):
-            t = (x + y) / denom
-            r, g, b = lerp_color(c_tl, c_br, t)
-            px[x, y] = (r, g, b, 255)
-    return base
-
-
-def make_radial_backdrop(size: int) -> Image.Image:
-    """Deep midnight sapphire backdrop with luminous cobalt + sky aurora halo."""
-    bg = Image.new("RGBA", (size, size), (7, 14, 34, 255))
-
-    def add_glow(cx_f: float, cy_f: float, rad_f: float, rgb: tuple[int, int, int], max_a: int, pwr: float):
-        nonlocal bg
-        glow = Image.new("RGBA", (size, size), (0, 0, 0, 0))
-        d = ImageDraw.Draw(glow)
-        cx, cy = int(size * cx_f), int(size * cy_f)
-        for step in range(44, 0, -1):
-            frac = step / 44.0
-            rad = int(size * rad_f * frac)
-            alpha = int(max_a * (1.0 - frac) ** pwr)
-            d.ellipse((cx - rad, cy - rad, cx + rad, cy + rad), fill=(rgb[0], rgb[1], rgb[2], alpha))
-        bg = Image.alpha_composite(bg, glow)
-
-    add_glow(0.50, 0.45, 0.68, (37, 99, 235), 115, 1.8)
-    add_glow(0.32, 0.22, 0.50, (56, 189, 248), 85, 2.0)
-    add_glow(0.78, 0.80, 0.52, (99, 102, 241), 80, 1.9)
-    return bg
-
-
-def draw_prism_foreground(size: int, scale: float = 1.0, monochrome: bool = False) -> Image.Image:
-    canvas = Image.new("RGBA", (size, size), (0, 0, 0, 0))
-    cx = size * 0.5
-    cy = size * 0.50
-    r = size * 0.262 * scale
-    dx = r * math.cos(math.radians(30))
-    dy = r * math.sin(math.radians(30))
-
-    t_pt = (cx, cy - r)
-    tr_pt = (cx + dx, cy - dy)
-    br_pt = (cx + dx, cy + dy)
-    b_pt = (cx, cy + r)
-    bl_pt = (cx - dx, cy + dy)
-    tl_pt = (cx - dx, cy - dy)
-    c_pt = (cx, cy - r * 0.025)
-
-    outer_pts = [t_pt, tr_pt, br_pt, b_pt, bl_pt, tl_pt]
-    clip_mask = Image.new("L", (size, size), 0)
-    ImageDraw.Draw(clip_mask).polygon(outer_pts, fill=255)
-
-    if not monochrome:
-        shadow = Image.new("RGBA", (size, size), (0, 0, 0, 0))
-        ImageDraw.Draw(shadow).polygon(outer_pts, fill=(2, 6, 20, 165))
-        shadow = shadow.filter(ImageFilter.GaussianBlur(radius=size * 0.036))
-        canvas = Image.alpha_composite(canvas, ImageChops.offset(shadow, 0, int(size * 0.022)))
-
-    def fill_poly_grad(pts, c1, c2):
-        mask = Image.new("L", (size, size), 0)
-        ImageDraw.Draw(mask).polygon(pts, fill=255)
-        grad = make_gradient_rect(size, c1, c2)
-        layer = Image.new("RGBA", (size, size), (0, 0, 0, 0))
-        layer.paste(grad, (0, 0), mask)
-        return layer
-
-    # Architectural "H" coordinates anchored symmetrically on left & right faces
-    u_l = 0.42
-    lx = lerp(tl_pt[0], c_pt[0], u_l)
-    ly_top = lerp(tl_pt[1], c_pt[1], u_l) + r * 0.25
-    ly_bot = lerp(bl_pt[1], b_pt[1], u_l) - r * 0.17
-
-    u_r = 0.58
-    rx = lerp(c_pt[0], tr_pt[0], u_r)
-    ry_top = lerp(c_pt[1], tr_pt[1], u_r) + r * 0.25
-    ry_bot = lerp(b_pt[1], br_pt[1], u_r) - r * 0.17
-
-    ly_mid = (ly_top + ly_bot) * 0.5
-    ry_mid = (ry_top + ry_bot) * 0.5
-    slope = dy / dx
-    c_mid_y = ly_mid + (cx - lx) * slope
-
-    if monochrome:
-        layer = Image.new("RGBA", (size, size), (0, 0, 0, 0))
-        ImageDraw.Draw(layer).polygon(outer_pts, fill=(255, 255, 255, 255))
-        cut = Image.new("L", (size, size), 255)
-        cd = ImageDraw.Draw(cut)
-        w_line = max(2, int(round(size * 0.018)))
-        cd.line([tl_pt, c_pt, tr_pt], fill=0, width=w_line)
-        cd.line([c_pt, b_pt], fill=0, width=w_line)
-        h_w = max(2, int(round(size * 0.028)))
-        cd.line([(lx, ly_top), (lx, ly_bot)], fill=0, width=h_w)
-        cd.line([(rx, ry_top), (rx, ry_bot)], fill=0, width=h_w)
-        cd.line([(lx, ly_mid), (cx, c_mid_y), (rx, ry_mid)], fill=0, width=h_w)
-        layer.putalpha(ImageChops.multiply(layer.getchannel("A"), cut))
-        return layer
-
-    # Build clipped prism body
-    prism = Image.new("RGBA", (size, size), (0, 0, 0, 0))
-    prism = Image.alpha_composite(prism, fill_poly_grad([tl_pt, c_pt, b_pt, bl_pt], (30, 64, 175), (15, 36, 98)))
-    prism = Image.alpha_composite(prism, fill_poly_grad([c_pt, tr_pt, br_pt, b_pt], (59, 130, 246), (29, 78, 216)))
-    prism = Image.alpha_composite(prism, fill_poly_grad([t_pt, tr_pt, c_pt, tl_pt], (165, 243, 252), (37, 99, 235)))
-
-    # Crisp specular Y-spine clipped strictly inside the cube polygon
-    edge = Image.new("RGBA", (size, size), (0, 0, 0, 0))
-    ed = ImageDraw.Draw(edge)
-    ridge_w = max(2, int(round(size * 0.0095)))
-    ed.line([tl_pt, c_pt, tr_pt], fill=(224, 242, 254, 225), width=ridge_w)
-    ed.line([c_pt, b_pt], fill=(147, 197, 253, 180), width=ridge_w)
-    prism = Image.alpha_composite(prism, edge)
-
-    # Soft inner glow for H
-    h_glow = Image.new("RGBA", (size, size), (0, 0, 0, 0))
-    hgd = ImageDraw.Draw(h_glow)
-    bar_w = max(3, int(round(size * 0.0255)))
-    hgd.line([(lx, ly_top), (lx, ly_bot)], fill=(186, 230, 253, 85), width=int(bar_w * 1.9))
-    hgd.line([(rx, ry_top), (rx, ry_bot)], fill=(224, 242, 254, 95), width=int(bar_w * 1.9))
-    hgd.line([(lx, ly_mid), (cx, c_mid_y), (rx, ry_mid)], fill=(224, 242, 254, 95), width=int(bar_w * 1.9))
-    h_glow = h_glow.filter(ImageFilter.GaussianBlur(radius=size * 0.013))
-    prism = Image.alpha_composite(prism, h_glow)
-
-    # Crisp architectural isometric H bars (drawn as exact parallelograms/caps so joints are razor sharp)
-    def draw_capsule(d: ImageDraw.ImageDraw, p1, p2, w: float, color):
-        d.line([p1, p2], fill=color, width=int(round(w)))
-        rad = w * 0.46
-        for p in (p1, p2):
-            d.ellipse((p[0] - rad, p[1] - rad, p[0] + rad, p[1] + rad), fill=color)
-
-    # Left-face H stroke (soft ice-blue tint to respect shading)
-    h_left = Image.new("RGBA", (size, size), (0, 0, 0, 0))
-    hl_d = ImageDraw.Draw(h_left)
-    draw_capsule(hl_d, (lx, ly_top), (lx, ly_bot), bar_w, (219, 238, 255, 245))
-    # Left half of crossbar up to cx
-    dy_half = bar_w * 0.50
-    hl_d.polygon(
-        [
-            (lx, ly_mid - dy_half),
-            (cx, c_mid_y - dy_half),
-            (cx, c_mid_y + dy_half),
-            (lx, ly_mid + dy_half),
-        ],
-        fill=(219, 238, 255, 245),
-    )
-    prism = Image.alpha_composite(prism, h_left)
-
-    # Right-face H stroke (pure crisp white)
-    h_right = Image.new("RGBA", (size, size), (0, 0, 0, 0))
-    hr_d = ImageDraw.Draw(h_right)
-    draw_capsule(hr_d, (rx, ry_top), (rx, ry_bot), bar_w, (255, 255, 255, 252))
-    hr_d.polygon(
-        [
-            (cx, c_mid_y - dy_half),
-            (rx, ry_mid - dy_half),
-            (rx, ry_mid + dy_half),
-            (cx, c_mid_y + dy_half),
-        ],
-        fill=(255, 255, 255, 252),
-    )
-    prism = Image.alpha_composite(prism, h_right)
-
-    # Clip everything strictly to the clean hexagon silhouette
-    clipped = Image.new("RGBA", (size, size), (0, 0, 0, 0))
-    clipped.paste(prism, (0, 0), clip_mask)
-    return Image.alpha_composite(canvas, clipped)
-
-
-def squircle_mask(size: int, radius_ratio: float = 0.225) -> Image.Image:
-    mask = Image.new("L", (size, size), 0)
-    r = int(round(size * radius_ratio))
-    ImageDraw.Draw(mask).rounded_rectangle((0, 0, size - 1, size - 1), radius=r, fill=255)
-    return mask
+def superellipse_mask(size: int, exp: float = 4.2, inset: float = 0.0) -> Image.Image:
+    """Anti-aliased supersampled Apple iOS superellipse squircle alpha mask."""
+    ss = 2 if size >= 512 else 4
+    n = size * ss
+    mask = Image.new("L", (n, n), 0)
+    px = mask.load()
+    half = (n - 1) / 2.0
+    rad = half * (1.0 - inset)
+    for y in range(n):
+        ny = abs((y - half) / rad)
+        if ny > 1.0:
+            continue
+        ny_p = ny ** exp
+        for x in range(n):
+            nx = abs((x - half) / rad)
+            if nx <= 1.0 and (nx ** exp + ny_p) <= 1.0:
+                px[x, y] = 255
+    return mask.resize((size, size), Image.Resampling.LANCZOS)
 
 
 def circle_mask(size: int) -> Image.Image:
-    mask = Image.new("L", (size, size), 0)
-    ImageDraw.Draw(mask).ellipse((0, 0, size - 1, size - 1), fill=255)
-    return mask
+    ss = 4
+    n = size * ss
+    mask = Image.new("L", (n, n), 0)
+    ImageDraw.Draw(mask).ellipse((0, 0, n - 1, n - 1), fill=255)
+    return mask.resize((size, size), Image.Resampling.LANCZOS)
+
+
+def make_ice_glass_bleed_canvas(size: int) -> Image.Image:
+    """Matches the Liquid-Glass HAUT Box icon's airy ice-blue gradient (#E5F1FE -> #C5E0FD -> #8BC3FF)."""
+    tl = (232, 243, 254)
+    tr = (212, 234, 254)
+    bl = (196, 223, 251)
+    br = (132, 191, 254)
+    im = Image.new("RGBA", (size, size))
+    px = im.load()
+    denom = max(1, size - 1)
+    for y in range(size):
+        ty = y / denom
+        for x in range(size):
+            tx = x / denom
+            c = tuple(
+                int(
+                    round(
+                        tl[i] * (1 - tx) * (1 - ty)
+                        + tr[i] * tx * (1 - ty)
+                        + bl[i] * (1 - tx) * ty
+                        + br[i] * tx * ty
+                    )
+                )
+                for i in range(3)
+            )
+            px[x, y] = (c[0], c[1], c[2], 255)
+    return im
+
+
+def extract_clean_squircle(master: Image.Image) -> tuple[Image.Image, Image.Image]:
+    """Extract exact glass squircle body (excluding external drop shadow) from 634x846 master."""
+    w, h = master.size
+    # Verified glass squircle rim bounds on 634x846 master: x=[50..584], y=[132..694]
+    x0 = int(round(w * (50.0 / 634.0)))
+    y0 = int(round(h * (132.0 / 846.0)))
+    x1 = int(round(w * (584.0 / 634.0)))
+    y1 = int(round(h * (694.0 / 846.0)))
+    crop = master.crop((x0, y0, x1, y1)).convert("RGBA")
+    sz = 1024
+    crop_1024 = crop.resize((sz, sz), Image.Resampling.LANCZOS)
+
+    # 1) Transparent-outside Apple superellipse squircle (exp=3.95 matches the rounded glass corners)
+    sq_mask = superellipse_mask(sz, exp=3.95, inset=0.008)
+    squircle_rgba = Image.new("RGBA", (sz, sz), (0, 0, 0, 0))
+    squircle_rgba.paste(crop_1024, (0, 0), sq_mask)
+
+    # 2) Seamless full-bleed square (ice-blue gradient fills outside the glass corners smoothly)
+    inner_mask = superellipse_mask(sz, exp=3.95, inset=0.045).filter(ImageFilter.GaussianBlur(radius=14))
+    full_bleed = make_ice_glass_bleed_canvas(sz)
+    full_bleed.paste(crop_1024, (0, 0), inner_mask)
+    return squircle_rgba, full_bleed
 
 
 def main() -> None:
     DOCS_ASSETS.mkdir(parents=True, exist_ok=True)
     (RES / "mipmap-xxhdpi").mkdir(parents=True, exist_ok=True)
+    (RES / "drawable-nodpi").mkdir(parents=True, exist_ok=True)
 
-    master_sz = 1600
-    bg = make_radial_backdrop(master_sz)
-    fg = draw_prism_foreground(master_sz, scale=1.24)
-    full = Image.alpha_composite(bg, fg)
+    master = Image.open(DOCS_ASSETS / "icon_master.jpg")
+    squircle_1024, full_bleed_1024 = extract_clean_squircle(master)
 
-    icon_1024 = full.resize((1024, 1024), Image.Resampling.LANCZOS)
-    sq_out = Image.new("RGBA", (1024, 1024), (0, 0, 0, 0))
-    sq_out.paste(icon_1024, (0, 0), squircle_mask(1024))
-    sq_out.save(DOCS_ASSETS / "icon.png", optimize=True)
+    # 1. README / Showcase 1024x1024 PNG
+    squircle_1024.save(DOCS_ASSETS / "icon.png", "PNG", optimize=True)
     print("Saved:", DOCS_ASSETS / "icon.png")
 
-    legacy_sq = full.resize((144, 144), Image.Resampling.LANCZOS)
-    sq_144 = Image.new("RGBA", (144, 144), (0, 0, 0, 0))
-    sq_144.paste(legacy_sq, (0, 0), squircle_mask(144))
+    # 2. In-app LoginScreen crisp squircle WebP (256x256)
+    logo_256 = squircle_1024.resize((256, 256), Image.Resampling.LANCZOS)
+    logo_256.save(RES / "drawable-nodpi" / "img_haut_logo.webp", "WEBP", quality=92, method=6)
+    print("Saved:", RES / "drawable-nodpi" / "img_haut_logo.webp")
+
+    # 3. Android Adaptive Icon 108dp full-bleed canvas (324x324 = xxhdpi 108dp)
+    # Frame the inner content inside ~67dp safe zone so HAUT emblem, "HAUT Box", and frosted card fit every mask
+    adapt_sz = 324
+    adapt_canvas = make_ice_glass_bleed_canvas(adapt_sz)
+    art_sz = 204
+    art_resized = full_bleed_1024.resize((art_sz, art_sz), Image.Resampling.LANCZOS)
+    art_mask = superellipse_mask(art_sz, exp=3.9, inset=0.05).filter(ImageFilter.GaussianBlur(radius=6))
+    offset = (adapt_sz - art_sz) // 2
+    adapt_canvas.paste(art_resized, (offset, offset), art_mask)
+    adapt_canvas.save(RES / "drawable-nodpi" / "ic_launcher_fg_art.webp", "WEBP", quality=92, method=6)
+    print("Saved:", RES / "drawable-nodpi" / "ic_launcher_fg_art.webp")
+
+    # 4. Legacy mipmap-xxhdpi WebPs (144x144)
+    sq_144 = squircle_1024.resize((144, 144), Image.Resampling.LANCZOS)
     sq_144.save(RES / "mipmap-xxhdpi" / "ic_launcher.webp", "WEBP", quality=92, method=6)
 
+    crop_margin = int(round(adapt_sz * (18.0 / 108.0)))
+    center_72 = adapt_canvas.crop((crop_margin, crop_margin, adapt_sz - crop_margin, adapt_sz - crop_margin))
+    center_144 = center_72.resize((144, 144), Image.Resampling.LANCZOS)
     rnd_144 = Image.new("RGBA", (144, 144), (0, 0, 0, 0))
-    rnd_144.paste(legacy_sq, (0, 0), circle_mask(144))
+    rnd_144.paste(center_144, (0, 0), circle_mask(144))
     rnd_144.save(RES / "mipmap-xxhdpi" / "ic_launcher_round.webp", "WEBP", quality=92, method=6)
 
-    sheet = Image.new("RGBA", (1280, 420), (241, 245, 252, 255))
+    # 5. Visual QA Sheet (Light desktop + Dark desktop: Apple Squircle & Android Circle)
+    sheet = Image.new("RGBA", (1280, 420), (238, 243, 251, 255))
     ImageDraw.Draw(sheet).rectangle((640, 0, 1280, 420), fill=(11, 17, 32, 255))
-
-    tile_256 = full.resize((256, 256), Image.Resampling.LANCZOS)
-    sq_256 = Image.new("RGBA", (256, 256), (0, 0, 0, 0))
-    sq_256.paste(tile_256, (0, 0), squircle_mask(256))
+    sq_256 = squircle_1024.resize((256, 256), Image.Resampling.LANCZOS)
+    cir_src = center_72.resize((256, 256), Image.Resampling.LANCZOS)
     cir_256 = Image.new("RGBA", (256, 256), (0, 0, 0, 0))
-    cir_256.paste(tile_256, (0, 0), circle_mask(256))
-
-    mono_bg = Image.new("RGBA", (256, 256), (219, 234, 254, 255))
-    mono_fg = draw_prism_foreground(512, scale=1.24, monochrome=True).resize((256, 256), Image.Resampling.LANCZOS)
-    tint = Image.new("RGBA", (256, 256), (30, 64, 175, 255))
-    tint.putalpha(mono_fg.getchannel("A"))
-    mono_comp = Image.alpha_composite(mono_bg, tint)
-    mono_tile = Image.new("RGBA", (256, 256), (0, 0, 0, 0))
-    mono_tile.paste(mono_comp, (0, 0), squircle_mask(256))
+    cir_256.paste(cir_src, (0, 0), circle_mask(256))
 
     sheet.alpha_composite(sq_256, (60, 82))
     sheet.alpha_composite(cir_256, (356, 82))
     sheet.alpha_composite(sq_256, (680, 82))
-    sheet.alpha_composite(mono_tile, (976, 82))
-    sheet.save(DOCS_ASSETS / "icon_sheet.png", optimize=True)
+    sheet.alpha_composite(cir_256, (976, 82))
+    sheet.save(DOCS_ASSETS / "icon_sheet.png", "PNG", optimize=True)
     print("Saved:", DOCS_ASSETS / "icon_sheet.png")
 
 

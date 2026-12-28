@@ -5,7 +5,7 @@
 <h1 align="center">HAUT BOX</h1>
 
 <p align="center">
-  <strong>河南工业大学新一代轻量原生校园助手 · 仅 1.35 MB 的全能掌上工具箱</strong><br>
+  <strong>河南工业大学新一代轻量原生校园助手 · 仅 1.40 MB 的全能掌上工具箱</strong><br>
   今日时间线 · 调休补课与高清课表/成绩单海报 · 室友/情侣共同空课 · 出分雷达与毕业学分进度 · 4 款桌面小组件 · 零资源专注白噪音 · Material You · 国内直连检查更新
 </p>
 
@@ -13,7 +13,7 @@
   <a href="LICENSE"><img alt="License" src="https://img.shields.io/badge/license-MIT-2563EB.svg"></a>
   <img alt="Platform" src="https://img.shields.io/badge/platform-Android%208.0%2B-3DDC84.svg">
   <img alt="Tech" src="https://img.shields.io/badge/Kotlin%202.1-Jetpack%20Compose-7F52FF.svg">
-  <img alt="APK Size" src="https://img.shields.io/badge/universal%20APK-1.35%20MB-059669.svg">
+  <img alt="APK Size" src="https://img.shields.io/badge/universal%20APK-1.40%20MB-059669.svg">
   <img alt="Tests" src="https://img.shields.io/badge/tests-56%20passed-2563EB.svg">
   <img alt="Privacy" src="https://img.shields.io/badge/privacy-Local--First-0EA5E9.svg">
 </p>
@@ -46,7 +46,7 @@
 
 ## 为什么选择 HAUT BOX？
 
-- **🪶 极轻体积，全架构通用**：彻底告别数十 MB 的跨平台引擎与重型依赖，纯原生 Kotlin + Jetpack Compose + R8 深度裁剪，单包全架构通用仅 **1.35 MB**（相比 v1.x 49 MB 直降 **97.2%**）。
+- **🪶 极轻体积，全架构通用**：彻底告别数十 MB 的跨平台引擎与重型依赖，纯原生 Kotlin + Jetpack Compose + R8 深度裁剪，单包全架构通用仅 **1.40 MB**（相比 v1.x 49 MB 直降 **97.1%**）。
 - **🔒 本地优先，零中转服务器**：无广告、无会员、无强制云账号。教务、图书馆与水电接口全部由手机直连官方服务；Cookie 与校园网密码经 `AndroidKeyStore` AES-256-GCM 硬件级加密保存。
 - **🛡️ 抗维护、抗误触、不丢数据**：借鉴头部开源校园 App 的工程实践，内置**课表保活**（教务返回空报文时不覆写本地课表）、**单日停课同步桌面小组件与 12 分钟闹钟**、**全场景破坏性操作一键撤销**以及**换机无损 JSON 备份恢复**。
 - **⚡ 秒开直达，全链路打通**：长按桌面图标直达「今日课表 / 馆藏检索 / 宿舍水电 / 自习专注」；首页课表可一键以当前课程开启专注计时，GPA 模拟可一键导入本学期在修课程。
@@ -57,7 +57,7 @@
 
 | 维度 | v1.x（Flutter + Kotlin 混合） | v2.5（100% 原生 Kotlin + Compose） |
 |---|---|---|
-| **通用安装包体积** | 49 MB（单架构 17 MB） | **1.35 MB**（直降 **97.2%**，零冗余 `.so` 与音频资源） |
+| **通用安装包体积** | 49 MB（单架构 17 MB） | **1.40 MB**（直降 **97.1%**，零冗余 `.so` 与音频资源） |
 | **导航与视觉体验** | 传统标签页 | 四标签浮岛（**今天 · 课表 · 学业 · 校园**）+ **Android 12+ Material You 动态取色** + 长按桌面快捷方式 |
 | **课表与提醒协同** | 基础周网格 | 三视图 + 点空白格加课 + **室友/情侣离线共同空课矩阵** + 节假日调休补课 + 上课自动勿扰 + 单日停课同步 + 课表保活 |
 | **桌面小组件** | 2 款基础卡片 | **4 款零耗电小组件**：`2×2 下一节课` · `4×2 今日课表` · **`2×2 DDL 倒计时`** · **`2×2 宿舍电费余量`** |
@@ -137,7 +137,7 @@ cd haut-box
 # 运行全部 56 项单元测试与 Roborazzi 视觉回归测试
 ./gradlew testDebugUnitTest
 
-# 构建全架构通用 Release APK（R8 压缩后实测 1.35 MB）
+# 构建全架构通用 Release APK（R8 压缩后实测 1.40 MB）
 ./gradlew assembleRelease
 # 产物：app/build/outputs/apk/release/app-release.apk
 ```
