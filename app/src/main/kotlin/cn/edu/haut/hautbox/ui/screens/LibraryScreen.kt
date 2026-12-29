@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
@@ -89,19 +90,28 @@ fun LibraryScreen(
     var overview by remember { mutableStateOf(initialOverview) }
     var searchBooks by remember { mutableStateOf<List<CatalogBook>?>(null) }
     var totalCount by remember { mutableStateOf(0) }
+    var currentPage by remember { mutableStateOf(1) }
+    var loadingMore by remember { mutableStateOf(false) }
     var activeKeyword by remember { mutableStateOf<String?>(null) }
     var loading by remember { mutableStateOf(initialOverview == null) }
     var errorMsg by remember { mutableStateOf<String?>(null) }
     var isDemoFallback by remember { mutableStateOf(initialOverview?.isDemoFallback == true) }
     var selectedBook by remember { mutableStateOf<CatalogBook?>(null) }
 
-    LaunchedEffect(initialOverview) {
-        if (initialOverview == null) {
-            loading = true
+    fun loadHome() {
+        loading = true
+        errorMsg = null
+        scope.launch {
             val home = withContext(Dispatchers.IO) { HautLibraryOpacClient.fetchHomeOverview() }
             overview = home
             isDemoFallback = home.isDemoFallback
             loading = false
+        }
+    }
+
+    LaunchedEffect(initialOverview) {
+        if (initialOverview == null) {
+            loadHome()
         }
     }
 
@@ -110,6 +120,7 @@ fun LibraryScreen(
         if (clean.isBlank()) {
             activeKeyword = null
             searchBooks = null
+            currentPage = 1
             errorMsg = null
             return
         }
@@ -117,23 +128,46 @@ fun LibraryScreen(
         onRecordSearch(clean)
         query = clean
         activeKeyword = clean
+        currentPage = 1
         loading = true
+        loadingMore = false
         errorMsg = null
         scope.launch {
             val res = withContext(Dispatchers.IO) {
-                HautLibraryOpacClient.searchBooks(clean, targetField)
+                HautLibraryOpacClient.searchBooks(clean, targetField, page = 1)
             }
             loading = false
             res.onSuccess { r ->
                 searchBooks = r.books
                 totalCount = r.totalCount
                 isDemoFallback = false
-            }.onFailure {
-                val demo = HautLibraryOpacClient.demoSearch(clean)
-                searchBooks = demo.books
-                totalCount = demo.totalCount
-                isDemoFallback = true
-                errorMsg = "当前离线或馆藏服务繁忙，已切换示例检索"
+            }.onFailure { err ->
+                searchBooks = emptyList()
+                totalCount = 0
+                isDemoFallback = false
+                errorMsg = "检索失败：${err.message ?: "网络连接异常，请检查网络后重试"}"
+            }
+        }
+    }
+
+    fun loadNextPage() {
+        val kw = activeKeyword ?: return
+        if (loading || loadingMore) return
+        val nextPage = currentPage + 1
+        loadingMore = true
+        scope.launch {
+            val res = withContext(Dispatchers.IO) {
+                HautLibraryOpacClient.searchBooks(kw, field, page = nextPage)
+            }
+            loadingMore = false
+            res.onSuccess { r ->
+                if (r.books.isNotEmpty()) {
+                    currentPage = nextPage
+                    searchBooks = (searchBooks.orEmpty() + r.books)
+                    totalCount = maxOf(totalCount, r.totalCount)
+                }
+            }.onFailure { err ->
+                errorMsg = "加载下一页失败：${err.message ?: "网络异常"}"
             }
         }
     }
@@ -363,18 +397,33 @@ fun LibraryScreen(
 
             if (errorMsg != null || isDemoFallback) {
                 item {
-                    Box(
+                    Row(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(12.dp))
                             .background(t.warning.copy(alpha = if (t.isDark) 0.16f else 0.10f))
                             .border(0.7.dp, t.warning.copy(alpha = 0.35f), RoundedCornerShape(12.dp))
                             .padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         Text(
                             text = errorMsg ?: "当前显示馆藏示例书目，点击可查看借阅状态；联网检索将实时直连图书馆。",
                             fontSize = 12.sp,
                             color = t.warning,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Text(
+                            text = "重试",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = t.primary,
+                            modifier = Modifier
+                                .clickable {
+                                    if (activeKeyword != null) executeSearch(activeKeyword!!, field)
+                                    else loadHome()
+                                }
+                                .padding(horizontal = 6.dp, vertical = 2.dp),
                         )
                     }
                 }
@@ -402,13 +451,42 @@ fun LibraryScreen(
                 item {
                     EmptyStateCard(
                         icon = HautIcons.Book,
-                        title = "未找到匹配馆藏",
-                        subtitle = "请尝试缩短关键词或切换为「全部」检索字段。",
+                        title = if (errorMsg != null) "馆藏检索连接失败" else "未找到匹配馆藏",
+                        subtitle = if (errorMsg != null) {
+                            "请确认手机网络正常后点击重试，或稍后再试。"
+                        } else {
+                            "请尝试缩短关键词或切换为「全部」检索字段。"
+                        },
+                        actionLabel = if (errorMsg != null) "重新检索" else null,
+                        onAction = if (errorMsg != null && activeKeyword != null) {
+                            { executeSearch(activeKeyword!!, field) }
+                        } else null,
                     )
                 }
             } else {
-                items(displayedBooks, key = { "${it.bibId}_${it.callNo}_${it.title}" }) { book ->
+                itemsIndexed(displayedBooks, key = { idx, it -> "${idx}_${it.bibId}_${it.callNo}" }) { _, book ->
                     CatalogBookCard(book = book, onClick = { selectedBook = book })
+                }
+                if (activeKeyword != null && displayedBooks.size < totalCount) {
+                    item {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 4.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            if (loadingMore) {
+                                CircularProgressIndicator(color = t.primary, strokeWidth = 2.dp, modifier = Modifier.size(22.dp))
+                            } else {
+                                GlassPillButton(
+                                    label = "加载更多（已显示 ${displayedBooks.size} / $totalCount）",
+                                    accent = true,
+                                    showArrow = false,
+                                    onClick = ::loadNextPage,
+                                )
+                            }
+                        }
+                    }
                 }
             }
 

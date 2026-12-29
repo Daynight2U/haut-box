@@ -3,12 +3,20 @@ package cn.edu.haut.hautbox.data.campus
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
-import java.io.InputStream
+import java.io.IOException
 import java.net.HttpURLConnection
+import java.net.Inet4Address
+import java.net.InetAddress
+import java.net.Socket
 import java.net.URL
 import java.net.URLEncoder
 import java.util.Locale
 import java.util.zip.GZIPInputStream
+import javax.net.ssl.HostnameVerifier
+import javax.net.ssl.HttpsURLConnection
+import javax.net.ssl.SNIHostName
+import javax.net.ssl.SSLSocket
+import javax.net.ssl.SSLSocketFactory
 
 enum class LibrarySearchField(
     val fieldCode: String,
@@ -68,11 +76,17 @@ data class LibrarySearchResult(
 
 /**
  * 河南工业大学图书馆移动馆藏（libspace.haut.edu.cn）轻量 HTTPS JSON 客户端。
- * 零登录凭据、只读访问汇文 OPAC 公开接口。
+ *
+ * 关键工程修复（实测河工大汇文 OPAC 接口）：
+ * 1. `libspace.haut.edu.cn` 同时解析 CERNET IPv6 (`2001:250:4803::31`) 与 IPv4 (`202.196.16.31`)，
+ *    运营商 4G/5G 下 IPv6 极易丢包超时。本客户端优先使用 IPv4 + 标准 SNI/证书校验直连，失败再自动回退默认主机名。
+ * 2. 真实 `/bibs/{id}/holdings` 返回的 `data.holdings` 为 JSON 字符串（而非 JSONArray），且复本字段为
+ *    `callNo` / `barCode` / `status` / `itemsAvailable` / `dueDate` / `location`。
  */
 object HautLibraryOpacClient {
 
-    private const val OPAC_BASE = "https://libspace.haut.edu.cn/meta-local/opac"
+    private const val OPAC_HOST = "libspace.haut.edu.cn"
+    private const val OPAC_BASE = "https://$OPAC_HOST/meta-local/opac"
     private const val UA =
         "Mozilla/5.0 (Linux; Android 15; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
 
@@ -203,6 +217,8 @@ object HautLibraryOpacClient {
                 val item = arr.optJSONObject(i) ?: continue
                 val title = stripHtml(item.optString("title", ""))
                 if (title.isBlank()) continue
+                val total = item.optInt("itemCount", 0)
+                val avail = item.optInt("circCount", 0)
                 add(
                     CatalogBook(
                         bibId = item.optString("bibId", "").trim(),
@@ -212,8 +228,8 @@ object HautLibraryOpacClient {
                         pubYear = item.optString("pub_year", "").trim(),
                         callNo = item.optString("callno", "").trim(),
                         isbn = item.optString("isbn", "").trim(),
-                        availableCount = item.optInt("circCount", 1),
-                        totalCount = item.optInt("itemCount", 2),
+                        availableCount = avail,
+                        totalCount = total,
                         summary = item.optInt("hotValue", 0).let { if (it > 0) "近期热门借阅 $it 次" else "馆藏精选推荐" },
                     ),
                 )
@@ -240,7 +256,7 @@ object HautLibraryOpacClient {
                 val title = stripHtml(item.optString("title", ""))
                 if (title.isBlank()) continue
 
-                val inlineHoldings = parseInlineHoldings(item.optString("holdings", ""))
+                val inlineHoldings = parseHoldingsValue(item.opt("holdings"))
                 val callNoArr = item.optJSONArray("callno")
                 val callNo = if (callNoArr != null && callNoArr.length() > 0) {
                     callNoArr.optString(0, "").trim()
@@ -277,98 +293,213 @@ object HautLibraryOpacClient {
     fun parseHoldingsDetail(rawJson: String): List<BookHolding> {
         val root = JSONObject(rawJson)
         if (root.optInt("code", -1) != 0) return emptyList()
-        val arr = root.optJSONObject("data")?.optJSONArray("holdings") ?: return emptyList()
+        val data = root.optJSONObject("data") ?: return emptyList()
+        return parseHoldingsValue(data.opt("holdings"))
+    }
+
+    /** 兼容河工大真实接口：holdings 可能是 JSONArray，也可能是序列化后的 JSON 字符串。 */
+    private fun parseHoldingsValue(raw: Any?): List<BookHolding> {
+        val arr = when (raw) {
+            is JSONArray -> raw
+            is String -> {
+                val trimmed = raw.trim()
+                if (trimmed.startsWith("[")) runCatching { JSONArray(trimmed) }.getOrNull() else null
+            }
+            else -> null
+        } ?: return emptyList()
+
         return buildList {
             for (i in 0 until arr.length()) {
                 val h = arr.optJSONObject(i) ?: continue
-                val loc = h.optString("locationName", h.optString("curLocationName", "")).trim()
-                val status = h.optString("stateName", h.optString("circAttrName", "在馆")).trim()
-                val callNo = h.optString("callno", "").trim()
-                val barcode = h.optString("barcode", "").trim()
-                val avail = status.contains("可借") || status.contains("在馆") || h.optInt("state", 0) == 1
+                val loc = firstNonBlank(
+                    h.optString("location", ""),
+                    h.optString("locationName", ""),
+                    h.optString("curLocationName", ""),
+                ).ifBlank { "总馆" }
+                val callNo = firstNonBlank(h.optString("callNo", ""), h.optString("callno", ""))
+                val barcode = firstNonBlank(h.optString("barCode", ""), h.optString("barcode", ""), h.optString("propNo", ""))
+                val rawStatus = firstNonBlank(
+                    h.optString("status", ""),
+                    h.optString("stateName", ""),
+                    h.optString("circAttrName", ""),
+                )
+                val dueDate = h.optString("dueDate", "").trim().takeIf { it.isNotEmpty() && !it.equals("null", ignoreCase = true) }
+
+                val hasItemsAvail = h.has("itemsAvailable") && !h.isNull("itemsAvailable")
+                val hasState = h.has("state") && !h.isNull("state")
+                val isAvailable = when {
+                    hasItemsAvail -> h.optInt("itemsAvailable", 0) > 0
+                    rawStatus.contains("借出") || rawStatus.contains("遗失") || rawStatus.contains("破损") -> false
+                    rawStatus.contains("可借") || rawStatus.contains("在馆") || rawStatus.contains("在架") -> true
+                    hasState -> h.optInt("state", 0) == 1
+                    else -> false
+                }
+                val displayStatus = when {
+                    rawStatus.isNotBlank() && !isAvailable && dueDate != null -> "$rawStatus · 应还 $dueDate"
+                    rawStatus.isNotBlank() -> rawStatus
+                    isAvailable -> "在馆可借"
+                    dueDate != null -> "已借出 · 应还 $dueDate"
+                    else -> "已借出"
+                }
                 add(
                     BookHolding(
-                        location = loc.ifBlank { "莲花街馆藏区" },
+                        location = loc,
                         callNo = callNo,
                         barcode = barcode,
-                        status = status.ifBlank { if (avail) "在馆可借" else "已借出" },
-                        isAvailable = avail,
+                        status = displayStatus,
+                        isAvailable = isAvailable,
                     ),
                 )
             }
         }
     }
 
-    private fun parseInlineHoldings(raw: String): List<BookHolding> {
-        if (!raw.trimStart().startsWith("[")) return emptyList()
-        return runCatching {
-            val arr = JSONArray(raw)
-            buildList {
-                for (i in 0 until arr.length()) {
-                    val h = arr.optJSONObject(i) ?: continue
-                    val loc = h.optString("location", h.optString("curLocationName", "总馆")).trim()
-                    val call = h.optString("callno", "").trim()
-                    val status = h.optString("stateName", "在馆").trim()
-                    val avail = status.contains("可借") || status.contains("在馆")
-                    add(BookHolding(loc, call, h.optString("barcode", ""), status, avail))
-                }
-            }
-        }.getOrDefault(emptyList())
+    private fun firstNonBlank(vararg values: String): String {
+        for (v in values) {
+            val s = v.trim()
+            if (s.isNotEmpty() && !s.equals("null", ignoreCase = true)) return s
+        }
+        return ""
     }
 
     private fun stripHtml(s: String): String =
         s.replace(Regex("""<[^>]+>"""), "").replace(Regex("""\s+"""), " ").trim()
 
-    private fun httpGet(urlStr: String): String {
-        val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
-            requestMethod = "GET"
-            connectTimeout = 7_000
-            readTimeout = 8_000
-            setRequestProperty("User-Agent", UA)
-            setRequestProperty("Accept", "application/json")
-            setRequestProperty("Accept-Encoding", "gzip")
+    private fun httpGet(urlStr: String): String =
+        executeWithIpv4Fallback(urlStr) { conn ->
+            conn.requestMethod = "GET"
+            conn.setRequestProperty("Accept", "application/json, text/plain, */*")
+            readConn(conn)
         }
-        return readConn(conn)
-    }
 
     private fun httpPostJson(urlStr: String, body: String): String {
         val bytes = body.toByteArray(Charsets.UTF_8)
-        val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
-            requestMethod = "POST"
-            doOutput = true
-            connectTimeout = 7_000
-            readTimeout = 8_000
-            setRequestProperty("User-Agent", UA)
-            setRequestProperty("Accept", "application/json")
-            setRequestProperty("Content-Type", "application/json; charset=UTF-8")
-            setRequestProperty("Accept-Encoding", "gzip")
-            setFixedLengthStreamingMode(bytes.size)
+        return executeWithIpv4Fallback(urlStr) { conn ->
+            conn.requestMethod = "POST"
+            conn.doOutput = true
+            conn.setRequestProperty("Accept", "application/json, text/plain, */*")
+            conn.setRequestProperty("Content-Type", "application/json; charset=UTF-8")
+            conn.setFixedLengthStreamingMode(bytes.size)
+            conn.outputStream.use { it.write(bytes) }
+            readConn(conn)
         }
-        conn.outputStream.use { it.write(bytes) }
-        return readConn(conn)
+    }
+
+    /**
+     * 优先走 IPv4 直连（规避 4G/5G 下 CERNET IPv6 `2001:250:4803::31` 丢包卡死），
+     * 若 IPv4 失败（如纯 IPv6 环境）再自动回退系统默认域名解析。
+     */
+    private fun executeWithIpv4Fallback(
+        urlStr: String,
+        action: (HttpURLConnection) -> String,
+    ): String {
+        val parsed = URL(urlStr)
+        val ipv4 = if (parsed.protocol.equals("https", ignoreCase = true) && parsed.host.equals(OPAC_HOST, ignoreCase = true)) {
+            runCatching {
+                InetAddress.getAllByName(OPAC_HOST).filterIsInstance<Inet4Address>().firstOrNull()?.hostAddress
+            }.getOrNull()
+        } else {
+            null
+        }
+
+        if (!ipv4.isNullOrBlank()) {
+            val firstTry = runCatching {
+                val portPart = if (parsed.port != -1) ":${parsed.port}" else ""
+                val ipUrl = URL("https://$ipv4$portPart${parsed.file}")
+                val conn = (ipUrl.openConnection() as HttpsURLConnection).apply {
+                    connectTimeout = 9_000
+                    readTimeout = 14_000
+                    setRequestProperty("Host", OPAC_HOST)
+                    setRequestProperty("User-Agent", UA)
+                    setRequestProperty("Referer", "https://$OPAC_HOST/space/searchList")
+                    sslSocketFactory = SniSslSocketFactory(OPAC_HOST)
+                    hostnameVerifier = HostnameVerifier { _, session ->
+                        HttpsURLConnection.getDefaultHostnameVerifier().verify(OPAC_HOST, session)
+                    }
+                }
+                action(conn)
+            }
+            if (firstTry.isSuccess) return firstTry.getOrThrow()
+        }
+
+        val fallbackConn = (parsed.openConnection() as HttpURLConnection).apply {
+            connectTimeout = 10_000
+            readTimeout = 15_000
+            setRequestProperty("User-Agent", UA)
+            setRequestProperty("Referer", "https://$OPAC_HOST/space/searchList")
+        }
+        return action(fallbackConn)
     }
 
     private fun readConn(conn: HttpURLConnection): String {
         return try {
             val code = conn.responseCode
-            val stream: InputStream = if (code in 200..299) conn.inputStream else conn.errorStream
-            val decoded = if (conn.contentEncoding.equals("gzip", ignoreCase = true)) {
-                GZIPInputStream(stream)
-            } else stream
-            val buf = ByteArrayOutputStream()
-            val tmp = ByteArray(4096)
-            var total = 0
-            while (true) {
-                val n = decoded.read(tmp)
-                if (n <= 0) break
-                total += n
-                if (total > 2_000_000) break
-                buf.write(tmp, 0, n)
+            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+            if (stream == null) {
+                throw IOException("图书馆服务返回空响应（HTTP $code）")
             }
-            buf.toString(Charsets.UTF_8.name())
+            val raw = ByteArrayOutputStream().use { buf ->
+                val tmp = ByteArray(4096)
+                var total = 0
+                stream.use { input ->
+                    while (true) {
+                        val n = input.read(tmp)
+                        if (n <= 0) break
+                        total += n
+                        if (total > 2_000_000) break
+                        buf.write(tmp, 0, n)
+                    }
+                }
+                buf.toByteArray()
+            }
+            val isGzipMagic = raw.size >= 2 && raw[0] == 0x1F.toByte() && raw[1] == 0x8B.toByte()
+            val text = if (isGzipMagic) {
+                GZIPInputStream(raw.inputStream()).bufferedReader(Charsets.UTF_8).use { it.readText() }
+            } else {
+                String(raw, Charsets.UTF_8)
+            }
+            if (code !in 200..299) {
+                throw IOException("图书馆接口异常（HTTP $code）")
+            }
+            text
         } finally {
             conn.disconnect()
         }
+    }
+
+    /** 连接 IPv4 字面量地址时显式发送真实域名 SNI，保持标准 TLS 证书校验。 */
+    private class SniSslSocketFactory(
+        private val sniHost: String,
+        private val delegate: SSLSocketFactory = HttpsURLConnection.getDefaultSSLSocketFactory(),
+    ) : SSLSocketFactory() {
+        override fun getDefaultCipherSuites(): Array<String> = delegate.defaultCipherSuites
+        override fun getSupportedCipherSuites(): Array<String> = delegate.supportedCipherSuites
+
+        private fun applySni(socket: Socket): Socket {
+            if (socket is SSLSocket) {
+                val params = socket.sslParameters
+                params.serverNames = listOf(SNIHostName(sniHost))
+                socket.sslParameters = params
+            }
+            return socket
+        }
+
+        override fun createSocket(): Socket = delegate.createSocket()
+
+        override fun createSocket(s: Socket, host: String, port: Int, autoClose: Boolean): Socket =
+            applySni(delegate.createSocket(s, sniHost, port, autoClose))
+
+        override fun createSocket(host: String, port: Int): Socket =
+            applySni(delegate.createSocket(host, port))
+
+        override fun createSocket(host: String, port: Int, localHost: InetAddress, localPort: Int): Socket =
+            applySni(delegate.createSocket(host, port, localHost, localPort))
+
+        override fun createSocket(host: InetAddress, port: Int): Socket =
+            applySni(delegate.createSocket(host, port))
+
+        override fun createSocket(address: InetAddress, port: Int, localAddress: InetAddress, localPort: Int): Socket =
+            applySni(delegate.createSocket(address, port, localAddress, localPort))
     }
 
     fun demoBooks(): List<CatalogBook> = listOf(

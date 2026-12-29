@@ -83,6 +83,31 @@ class HautLibraryOpacTest {
     }
 
     @Test
+    fun `parseHoldingsDetail parses real HAUT JSON-string holdings with camelCase fields`() {
+        val json = """
+            {
+              "code": 0,
+              "msg": null,
+              "data": {
+                "holdings": "[{\"callNo\":\"TP311.12-43/30-2.2\",\"dueDate\":\"2026-12-19\",\"barCode\":\"111856016\",\"itemsAvailable\":0,\"location\":\"总馆 - X81 八楼西书库\",\"status\":\"借出\",\"locationName\":\"X81 八楼西书库\"},{\"callNo\":\"TP311.12-43/30-2.2\",\"barCode\":\"111856017\",\"itemsAvailable\":1,\"location\":\"总馆 - X81 八楼西书库\",\"status\":\"可借\",\"locationName\":\"X81 八楼西书库\"}]"
+              }
+            }
+        """.trimIndent()
+
+        val list = HautLibraryOpacClient.parseHoldingsDetail(json)
+        assertEquals(2, list.size)
+        assertFalse(list[0].isAvailable)
+        assertEquals("TP311.12-43/30-2.2", list[0].callNo)
+        assertEquals("111856016", list[0].barcode)
+        assertTrue(list[0].status.contains("借出"))
+        assertTrue(list[0].status.contains("2026-12-19"))
+
+        assertTrue(list[1].isAvailable)
+        assertEquals("可借", list[1].status)
+        assertEquals("111856017", list[1].barcode)
+    }
+
+    @Test
     fun `demoSearch filters books accurately`() {
         val res = HautLibraryOpacClient.demoSearch("算法")
         assertTrue(res.books.isNotEmpty())
