@@ -28,21 +28,27 @@ jobs:
           chmod +x gradlew
           ./gradlew testDebugUnitTest --no-daemon
 
-      - name: Configure Release Keystore (if secrets provided)
+      - name: Configure Official Release Keystore
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
           STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
-          if [ -n "$KEYSTORE_BASE64" ]; then
-            echo "$KEYSTORE_BASE64" | base64 --decode > haut-box-release.jks
-            printf "storeFile=haut-box-release.jks\nstorePassword=%s\nkeyAlias=%s\nkeyPassword=%s\n" \
-              "$STORE_PASSWORD" "$KEY_ALIAS" "$KEY_PASSWORD" > keystore.properties
-            echo "Official release keystore configured."
-          else
-            echo "KEYSTORE_BASE64 not set; falling back to default signing."
+          missing=""
+          [ -z "$KEYSTORE_BASE64" ] && missing="$missing KEYSTORE_BASE64"
+          [ -z "$STORE_PASSWORD" ] && missing="$missing STORE_PASSWORD"
+          [ -z "$KEY_ALIAS" ] && missing="$missing KEY_ALIAS"
+          [ -z "$KEY_PASSWORD" ] && missing="$missing KEY_PASSWORD"
+          if [ -n "$missing" ]; then
+            echo "::error::Missing required GitHub Repository Secrets:$missing"
+            echo "Add them under Settings -> Secrets and variables -> Actions -> Repository secrets so Release APKs share a permanent signing key."
+            exit 1
           fi
+          printf '%s' "$KEYSTORE_BASE64" | tr -d '\r\n ' | base64 --decode > haut-box-release.jks
+          printf "storeFile=haut-box-release.jks\nstorePassword=%s\nkeyAlias=%s\nkeyPassword=%s\n" \
+            "$STORE_PASSWORD" "$KEY_ALIAS" "$KEY_PASSWORD" > keystore.properties
+          echo "Official release keystore configured."
 
       - name: Build Universal Release APK
         run: |
@@ -50,6 +56,13 @@ jobs:
           TAG="${GITHUB_REF_NAME}"
           cp app/build/outputs/apk/release/app-release.apk "haut-box-${TAG}-universal.apk"
           ls -lh "haut-box-${TAG}-universal.apk"
+          APKSIGNER="$(ls -d "${ANDROID_HOME}/build-tools/"*/apksigner | sort -V | tail -n 1)"
+          CERTS="$("$APKSIGNER" verify --print-certs "haut-box-${TAG}-universal.apk")"
+          echo "$CERTS"
+          if echo "$CERTS" | grep -q "CN=Android Debug"; then
+            echo "::error::Refusing to publish debug-signed Release APK!"
+            exit 1
+          fi
 
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
