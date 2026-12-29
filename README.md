@@ -14,7 +14,7 @@
   <img alt="Platform" src="https://img.shields.io/badge/platform-Android%208.0%2B-3DDC84.svg">
   <img alt="Tech" src="https://img.shields.io/badge/Kotlin%202.1-Jetpack%20Compose-7F52FF.svg">
   <img alt="APK Size" src="https://img.shields.io/badge/universal%20APK-1.42%20MB-059669.svg">
-  <img alt="Tests" src="https://img.shields.io/badge/tests-64%20passed-2563EB.svg">
+  <img alt="Tests" src="https://img.shields.io/badge/tests-65%20passed-2563EB.svg">
   <img alt="Privacy" src="https://img.shields.io/badge/privacy-Local--First-0EA5E9.svg">
 </p>
 
@@ -134,7 +134,7 @@
 git clone https://github.com/Daynight2U/haut-box.git
 cd haut-box
 
-# 运行全部 64 项单元测试与 Roborazzi 视觉回归测试
+# 运行全部 65 项单元测试与 Roborazzi 视觉回归测试
 ./gradlew testDebugUnitTest
 
 # 构建全架构通用 Release APK（R8 压缩后实测 1.42 MB）
@@ -142,7 +142,7 @@ cd haut-box
 # 产物：app/build/outputs/apk/release/app-release.apk
 ```
 
-预编译通用安装包：[`release/haut-box-v2.6.1-universal.apk`](release/haut-box-v2.6.1-universal.apk)（已配置 `.github/workflows/ci.yml` 与 `release.yml` 自动测试与发版）。
+预编译通用安装包：[`release/haut-box-v2.6.2-universal.apk`](release/haut-box-v2.6.2-universal.apk)（已配置 `.github/workflows/ci.yml` 与 `release.yml` 自动测试与发版）。
 
 ---
 

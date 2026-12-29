@@ -80,6 +80,7 @@ fun LibraryScreen(
     onRecordSearch: (String) -> Unit = {},
     onClearHistory: () -> Unit = {},
     onToggleSaveBook: (CatalogBook) -> Unit = {},
+    onOpenWebUrl: ((String) -> Unit)? = null,
 ) {
     val t = LocalHautTokens.current
     val scope = rememberCoroutineScope()
@@ -425,6 +426,17 @@ fun LibraryScreen(
                                 }
                                 .padding(horizontal = 6.dp, vertical = 2.dp),
                         )
+                        if (onOpenWebUrl != null) {
+                            Text(
+                                text = "网页版",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = t.secondary,
+                                modifier = Modifier
+                                    .clickable { onOpenWebUrl(HautLibraryOpacClient.OPAC_WEB_URL) }
+                                    .padding(horizontal = 4.dp, vertical = 2.dp),
+                            )
+                        }
                     }
                 }
             }

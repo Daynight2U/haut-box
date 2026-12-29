@@ -578,6 +578,13 @@ fun HautMainShell(
                             val saved = repo.toggleSaveBook(book)
                             showMessage(if (saved) "已收藏《${book.title}》到离线书单" else "已移出收藏书单")
                         },
+                        onOpenWebUrl = { url ->
+                            runCatching {
+                                ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+                            }.onFailure {
+                                showMessage("无法打开浏览器")
+                            }
+                        },
                     )
 
                     SubRoute.DORM -> DormUtilityScreen(

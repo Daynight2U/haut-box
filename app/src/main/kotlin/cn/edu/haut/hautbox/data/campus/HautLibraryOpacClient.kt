@@ -7,16 +7,16 @@ import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.Inet4Address
 import java.net.InetAddress
+import java.net.InetSocketAddress
 import java.net.Socket
 import java.net.URL
 import java.net.URLEncoder
 import java.util.Locale
 import java.util.zip.GZIPInputStream
-import javax.net.ssl.HostnameVerifier
 import javax.net.ssl.HttpsURLConnection
 import javax.net.ssl.SNIHostName
+import javax.net.ssl.SSLPeerUnverifiedException
 import javax.net.ssl.SSLSocket
-import javax.net.ssl.SSLSocketFactory
 
 enum class LibrarySearchField(
     val fieldCode: String,
@@ -77,14 +77,16 @@ data class LibrarySearchResult(
 /**
  * 河南工业大学图书馆移动馆藏（libspace.haut.edu.cn）轻量 HTTPS JSON 客户端。
  *
- * 关键工程修复（实测河工大汇文 OPAC 接口）：
- * 1. `libspace.haut.edu.cn` 同时解析 CERNET IPv6 (`2001:250:4803::31`) 与 IPv4 (`202.196.16.31`)，
- *    运营商 4G/5G 下 IPv6 极易丢包超时。本客户端优先使用 IPv4 + 标准 SNI/证书校验直连，失败再自动回退默认主机名。
- * 2. 真实 `/bibs/{id}/holdings` 返回的 `data.holdings` 为 JSON 字符串（而非 JSONArray），且复本字段为
- *    `callNo` / `barCode` / `status` / `itemsAvailable` / `dueDate` / `location`。
+ * 实测修复：
+ * 1. `libspace.haut.edu.cn` 同时存在 CERNET IPv6 (`2001:250:4803::31`) 与 IPv4 (`202.196.16.31`)。
+ *    由于 `HttpsURLConnection` 不允许直接对 IP URL 改写 `Host` 头，此处使用原生 `SSLSocket`
+ *    直连 IPv4 并显式发送 `SNI = libspace.haut.edu.cn`、严格执行系统 `HostnameVerifier` 证书校验
+ *    及 `Host: libspace.haut.edu.cn` 请求头，彻底绕过 5G IPv6 异常路由，失败时再回退默认 `HttpsURLConnection`。
+ * 2. 真实 `/bibs/{id}/holdings` 返回 `data.holdings` 为 JSON 字符串，复本字段为驼峰 `callNo`/`barCode`/`status`/`itemsAvailable`/`dueDate`。
  */
 object HautLibraryOpacClient {
 
+    const val OPAC_WEB_URL = "https://libspace.haut.edu.cn/space/searchList"
     private const val OPAC_HOST = "libspace.haut.edu.cn"
     private const val OPAC_BASE = "https://$OPAC_HOST/meta-local/opac"
     private const val UA =
@@ -170,7 +172,7 @@ object HautLibraryOpacClient {
         require(clean.isNotEmpty()) { "请输入检索关键词" }
 
         var result = parseSearchResponse(
-            rawJson = httpPostJson("$OPAC_BASE/search/", buildSearchPayload(clean, field, page, pageSize)),
+            rawJson = httpPostJson("$OPAC_BASE/search?disable_facet=true", buildSearchPayload(clean, field, page, pageSize)),
             keyword = clean,
             field = field,
         )
@@ -178,7 +180,7 @@ object HautLibraryOpacClient {
             val fallbackKw = normalizeKeyword(keyword, LibrarySearchField.ALL)
             if (fallbackKw.isNotEmpty()) {
                 result = parseSearchResponse(
-                    rawJson = httpPostJson("$OPAC_BASE/search/", buildSearchPayload(fallbackKw, LibrarySearchField.ALL, 1, pageSize)),
+                    rawJson = httpPostJson("$OPAC_BASE/search?disable_facet=true", buildSearchPayload(fallbackKw, LibrarySearchField.ALL, 1, pageSize)),
                     keyword = fallbackKw,
                     field = LibrarySearchField.ALL,
                 )
@@ -197,6 +199,7 @@ object HautLibraryOpacClient {
     }
 
     fun parseTopSearchTrends(rawJson: String): List<String> {
+        if (!rawJson.trimStart().startsWith("{")) return emptyList()
         val root = JSONObject(rawJson)
         if (root.optInt("code", -1) != 0) return emptyList()
         val arr = root.optJSONArray("data") ?: return emptyList()
@@ -209,6 +212,7 @@ object HautLibraryOpacClient {
     }
 
     fun parseHotBooks(rawJson: String): List<CatalogBook> {
+        if (!rawJson.trimStart().startsWith("{")) return emptyList()
         val root = JSONObject(rawJson)
         if (root.optInt("code", -1) != 0) return emptyList()
         val arr = root.optJSONArray("data") ?: return emptyList()
@@ -242,7 +246,12 @@ object HautLibraryOpacClient {
         keyword: String,
         field: LibrarySearchField,
     ): LibrarySearchResult {
-        val root = JSONObject(rawJson)
+        val trimmed = rawJson.trimStart()
+        if (!trimmed.startsWith("{")) {
+            val snippet = stripHtml(trimmed).take(90).ifBlank { trimmed.take(90) }
+            throw IOException("图书馆返回了非 JSON 网页（可能被校园网关/防火墙拦截）：$snippet")
+        }
+        val root = JSONObject(trimmed)
         check(root.optInt("code", -1) == 0) {
             root.optString("msg", "").ifBlank { "馆藏检索服务繁忙，请稍后重试" }
         }
@@ -291,13 +300,13 @@ object HautLibraryOpacClient {
     }
 
     fun parseHoldingsDetail(rawJson: String): List<BookHolding> {
+        if (!rawJson.trimStart().startsWith("{")) return emptyList()
         val root = JSONObject(rawJson)
         if (root.optInt("code", -1) != 0) return emptyList()
         val data = root.optJSONObject("data") ?: return emptyList()
         return parseHoldingsValue(data.opt("holdings"))
     }
 
-    /** 兼容河工大真实接口：holdings 可能是 JSONArray，也可能是序列化后的 JSON 字符串。 */
     private fun parseHoldingsValue(raw: Any?): List<BookHolding> {
         val arr = when (raw) {
             is JSONArray -> raw
@@ -366,78 +375,202 @@ object HautLibraryOpacClient {
         s.replace(Regex("""<[^>]+>"""), "").replace(Regex("""\s+"""), " ").trim()
 
     private fun httpGet(urlStr: String): String =
-        executeWithIpv4Fallback(urlStr) { conn ->
-            conn.requestMethod = "GET"
-            conn.setRequestProperty("Accept", "application/json, text/plain, */*")
-            readConn(conn)
+        requestWithIpv4First(method = "GET", urlStr = urlStr, jsonBody = null)
+
+    private fun httpPostJson(urlStr: String, body: String): String =
+        requestWithIpv4First(method = "POST", urlStr = urlStr, jsonBody = body)
+
+    /**
+     * 先尝试原生 IPv4 SSLSocket 直连（显式 SNI + Host: libspace.haut.edu.cn + 完整证书校验），
+     * 规避 5G 下 IPv6 `2001:250:4803::31` 丢包或异常网页；若不可用则自动回退系统 HttpURLConnection。
+     */
+    private fun requestWithIpv4First(method: String, urlStr: String, jsonBody: String?): String {
+        val parsed = URL(urlStr)
+        var ipv4Err: Throwable? = null
+        if (parsed.protocol.equals("https", ignoreCase = true) && parsed.host.equals(OPAC_HOST, ignoreCase = true)) {
+            val directAttempt = runCatching {
+                directIpv4Https(method, parsed, jsonBody)
+            }
+            if (directAttempt.isSuccess) {
+                val txt = directAttempt.getOrThrow()
+                if (txt.trimStart().let { it.startsWith("{") || it.startsWith("[") }) {
+                    return txt
+                }
+                ipv4Err = IOException("IPv4 直连返回非 JSON：${txt.trimStart().take(120)}")
+            } else {
+                ipv4Err = directAttempt.exceptionOrNull()
+            }
         }
 
-    private fun httpPostJson(urlStr: String, body: String): String {
-        val bytes = body.toByteArray(Charsets.UTF_8)
-        return executeWithIpv4Fallback(urlStr) { conn ->
-            conn.requestMethod = "POST"
-            conn.doOutput = true
-            conn.setRequestProperty("Accept", "application/json, text/plain, */*")
-            conn.setRequestProperty("Content-Type", "application/json; charset=UTF-8")
-            conn.setFixedLengthStreamingMode(bytes.size)
-            conn.outputStream.use { it.write(bytes) }
-            readConn(conn)
+        val fallback = runCatching {
+            standardHttp(method, urlStr, jsonBody)
+        }
+        if (fallback.isSuccess) return fallback.getOrThrow()
+        throw (fallback.exceptionOrNull() ?: ipv4Err ?: IOException("馆藏检索请求失败"))
+    }
+
+    private fun directIpv4Https(method: String, parsed: URL, jsonBody: String?): String {
+        val ipv4 = InetAddress.getAllByName(OPAC_HOST)
+            .filterIsInstance<Inet4Address>()
+            .firstOrNull()
+            ?: throw IOException("未解析到 IPv4 地址")
+        val port = if (parsed.port != -1) parsed.port else 443
+        val path = parsed.file.ifEmpty { "/" }
+        val bodyBytes = jsonBody?.toByteArray(Charsets.UTF_8)
+
+        val rawSock = Socket()
+        rawSock.connect(InetSocketAddress(ipv4, port), 9_000)
+        rawSock.soTimeout = 14_000
+
+        val sslSock = (HttpsURLConnection.getDefaultSSLSocketFactory()
+            .createSocket(rawSock, OPAC_HOST, port, true) as SSLSocket)
+        return sslSock.use { sock ->
+            val params = sock.sslParameters
+            params.serverNames = listOf(SNIHostName(OPAC_HOST))
+            params.endpointIdentificationAlgorithm = "HTTPS"
+            sock.sslParameters = params
+            sock.startHandshake()
+
+            val reqHead = buildString {
+                append("$method $path HTTP/1.1\r\n")
+                append("Host: $OPAC_HOST\r\n")
+                append("User-Agent: $UA\r\n")
+                append("Accept: application/json, text/plain, */*\r\n")
+                append("Accept-Encoding: gzip\r\n")
+                append("Origin: https://$OPAC_HOST\r\n")
+                append("Referer: $OPAC_WEB_URL\r\n")
+                append("X-Hw-Lang: chi\r\n")
+                append("X-Requested-With: XMLHttpRequest\r\n")
+                if (bodyBytes != null) {
+                    append("Content-Type: application/json; charset=UTF-8\r\n")
+                    append("Content-Length: ${bodyBytes.size}\r\n")
+                }
+                append("Connection: close\r\n\r\n")
+            }.toByteArray(Charsets.UTF_8)
+
+            val out = sock.outputStream
+            out.write(reqHead)
+            if (bodyBytes != null) out.write(bodyBytes)
+            out.flush()
+
+            val full = ByteArrayOutputStream().use { buf ->
+                val tmp = ByteArray(4096)
+                var total = 0
+                val inp = sock.inputStream
+                while (true) {
+                    val n = inp.read(tmp)
+                    if (n <= 0) break
+                    total += n
+                    if (total > 2_500_000) break
+                    buf.write(tmp, 0, n)
+                }
+                buf.toByteArray()
+            }
+            parseRawHttpResponse(full)
         }
     }
 
-    /**
-     * 优先走 IPv4 直连（规避 4G/5G 下 CERNET IPv6 `2001:250:4803::31` 丢包卡死），
-     * 若 IPv4 失败（如纯 IPv6 环境）再自动回退系统默认域名解析。
-     */
-    private fun executeWithIpv4Fallback(
-        urlStr: String,
-        action: (HttpURLConnection) -> String,
-    ): String {
-        val parsed = URL(urlStr)
-        val ipv4 = if (parsed.protocol.equals("https", ignoreCase = true) && parsed.host.equals(OPAC_HOST, ignoreCase = true)) {
-            runCatching {
-                InetAddress.getAllByName(OPAC_HOST).filterIsInstance<Inet4Address>().firstOrNull()?.hostAddress
-            }.getOrNull()
-        } else {
-            null
+    internal fun parseRawHttpResponse(full: ByteArray): String {
+        val sepIdx = findHeaderBodySeparator(full)
+        if (sepIdx < 0) throw IOException("馆藏响应不完整")
+        val headerText = String(full, 0, sepIdx, Charsets.ISO_8859_1)
+        val lines = headerText.split("\r\n")
+        val statusCode = lines.firstOrNull()
+            ?.split(' ')
+            ?.getOrNull(1)
+            ?.toIntOrNull()
+            ?: throw IOException("无法解析 HTTP 状态码")
+
+        var isChunked = false
+        for (i in 1 until lines.size) {
+            val line = lines[i]
+            val colon = line.indexOf(':')
+            if (colon <= 0) continue
+            val k = line.substring(0, colon).trim().lowercase(Locale.ROOT)
+            val v = line.substring(colon + 1).trim().lowercase(Locale.ROOT)
+            if (k == "transfer-encoding" && v.contains("chunked")) isChunked = true
         }
 
-        if (!ipv4.isNullOrBlank()) {
-            val firstTry = runCatching {
-                val portPart = if (parsed.port != -1) ":${parsed.port}" else ""
-                val ipUrl = URL("https://$ipv4$portPart${parsed.file}")
-                val conn = (ipUrl.openConnection() as HttpsURLConnection).apply {
-                    connectTimeout = 9_000
-                    readTimeout = 14_000
-                    setRequestProperty("Host", OPAC_HOST)
-                    setRequestProperty("User-Agent", UA)
-                    setRequestProperty("Referer", "https://$OPAC_HOST/space/searchList")
-                    sslSocketFactory = SniSslSocketFactory(OPAC_HOST)
-                    hostnameVerifier = HostnameVerifier { _, session ->
-                        HttpsURLConnection.getDefaultHostnameVerifier().verify(OPAC_HOST, session)
-                    }
-                }
-                action(conn)
+        val bodyStart = sepIdx + 4
+        var bodyBytes = full.copyOfRange(bodyStart, full.size)
+        if (isChunked) {
+            bodyBytes = decodeChunked(bodyBytes)
+        }
+        val text = decodeBodyBytes(bodyBytes)
+        if (statusCode !in 200..299) {
+            throw IOException("图书馆接口异常（HTTP $statusCode）")
+        }
+        return text
+    }
+
+    internal fun decodeChunked(input: ByteArray): ByteArray {
+        val out = ByteArrayOutputStream()
+        var pos = 0
+        while (pos < input.size) {
+            var lineEnd = pos
+            while (lineEnd + 1 < input.size && !(input[lineEnd] == '\r'.code.toByte() && input[lineEnd + 1] == '\n'.code.toByte())) {
+                lineEnd++
             }
-            if (firstTry.isSuccess) return firstTry.getOrThrow()
+            if (lineEnd + 1 >= input.size) break
+            val sizeHex = String(input, pos, lineEnd - pos, Charsets.ISO_8859_1).substringBefore(';').trim()
+            val chunkLen = sizeHex.toIntOrNull(16) ?: break
+            pos = lineEnd + 2
+            if (chunkLen == 0) break
+            val avail = minOf(chunkLen, input.size - pos)
+            out.write(input, pos, avail)
+            pos += avail
+            if (pos + 1 < input.size && input[pos] == '\r'.code.toByte() && input[pos + 1] == '\n'.code.toByte()) {
+                pos += 2
+            }
         }
+        return out.toByteArray()
+    }
 
-        val fallbackConn = (parsed.openConnection() as HttpURLConnection).apply {
+    private fun findHeaderBodySeparator(bytes: ByteArray): Int {
+        for (i in 0..bytes.size - 4) {
+            if (bytes[i] == '\r'.code.toByte() &&
+                bytes[i + 1] == '\n'.code.toByte() &&
+                bytes[i + 2] == '\r'.code.toByte() &&
+                bytes[i + 3] == '\n'.code.toByte()
+            ) {
+                return i
+            }
+        }
+        return -1
+    }
+
+    private fun decodeBodyBytes(raw: ByteArray): String {
+        val isGzipMagic = raw.size >= 2 && raw[0] == 0x1F.toByte() && raw[1] == 0x8B.toByte()
+        return if (isGzipMagic) {
+            GZIPInputStream(raw.inputStream()).bufferedReader(Charsets.UTF_8).use { it.readText() }
+        } else {
+            String(raw, Charsets.UTF_8)
+        }
+    }
+
+    private fun standardHttp(method: String, urlStr: String, jsonBody: String?): String {
+        val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
+            requestMethod = method
             connectTimeout = 10_000
             readTimeout = 15_000
             setRequestProperty("User-Agent", UA)
-            setRequestProperty("Referer", "https://$OPAC_HOST/space/searchList")
+            setRequestProperty("Accept", "application/json, text/plain, */*")
+            setRequestProperty("Origin", "https://$OPAC_HOST")
+            setRequestProperty("Referer", OPAC_WEB_URL)
+            setRequestProperty("X-Hw-Lang", "chi")
+            setRequestProperty("X-Requested-With", "XMLHttpRequest")
+            if (jsonBody != null) {
+                val bytes = jsonBody.toByteArray(Charsets.UTF_8)
+                doOutput = true
+                setRequestProperty("Content-Type", "application/json; charset=UTF-8")
+                setFixedLengthStreamingMode(bytes.size)
+                outputStream.use { it.write(bytes) }
+            }
         }
-        return action(fallbackConn)
-    }
-
-    private fun readConn(conn: HttpURLConnection): String {
         return try {
             val code = conn.responseCode
             val stream = if (code in 200..299) conn.inputStream else conn.errorStream
-            if (stream == null) {
-                throw IOException("图书馆服务返回空响应（HTTP $code）")
-            }
+            if (stream == null) throw IOException("图书馆服务返回空响应（HTTP $code）")
             val raw = ByteArrayOutputStream().use { buf ->
                 val tmp = ByteArray(4096)
                 var total = 0
@@ -446,60 +579,18 @@ object HautLibraryOpacClient {
                         val n = input.read(tmp)
                         if (n <= 0) break
                         total += n
-                        if (total > 2_000_000) break
+                        if (total > 2_500_000) break
                         buf.write(tmp, 0, n)
                     }
                 }
                 buf.toByteArray()
             }
-            val isGzipMagic = raw.size >= 2 && raw[0] == 0x1F.toByte() && raw[1] == 0x8B.toByte()
-            val text = if (isGzipMagic) {
-                GZIPInputStream(raw.inputStream()).bufferedReader(Charsets.UTF_8).use { it.readText() }
-            } else {
-                String(raw, Charsets.UTF_8)
-            }
-            if (code !in 200..299) {
-                throw IOException("图书馆接口异常（HTTP $code）")
-            }
+            val text = decodeBodyBytes(raw)
+            if (code !in 200..299) throw IOException("图书馆接口异常（HTTP $code）")
             text
         } finally {
             conn.disconnect()
         }
-    }
-
-    /** 连接 IPv4 字面量地址时显式发送真实域名 SNI，保持标准 TLS 证书校验。 */
-    private class SniSslSocketFactory(
-        private val sniHost: String,
-        private val delegate: SSLSocketFactory = HttpsURLConnection.getDefaultSSLSocketFactory(),
-    ) : SSLSocketFactory() {
-        override fun getDefaultCipherSuites(): Array<String> = delegate.defaultCipherSuites
-        override fun getSupportedCipherSuites(): Array<String> = delegate.supportedCipherSuites
-
-        private fun applySni(socket: Socket): Socket {
-            if (socket is SSLSocket) {
-                val params = socket.sslParameters
-                params.serverNames = listOf(SNIHostName(sniHost))
-                socket.sslParameters = params
-            }
-            return socket
-        }
-
-        override fun createSocket(): Socket = delegate.createSocket()
-
-        override fun createSocket(s: Socket, host: String, port: Int, autoClose: Boolean): Socket =
-            applySni(delegate.createSocket(s, sniHost, port, autoClose))
-
-        override fun createSocket(host: String, port: Int): Socket =
-            applySni(delegate.createSocket(host, port))
-
-        override fun createSocket(host: String, port: Int, localHost: InetAddress, localPort: Int): Socket =
-            applySni(delegate.createSocket(host, port, localHost, localPort))
-
-        override fun createSocket(host: InetAddress, port: Int): Socket =
-            applySni(delegate.createSocket(host, port))
-
-        override fun createSocket(address: InetAddress, port: Int, localAddress: InetAddress, localPort: Int): Socket =
-            applySni(delegate.createSocket(address, port, localAddress, localPort))
     }
 
     fun demoBooks(): List<CatalogBook> = listOf(

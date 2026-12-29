@@ -30,25 +30,40 @@ jobs:
 
       - name: Configure Official Release Keystore
         env:
+          SIGNING_MAIN: ${{ secrets.MAIN }}
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
           STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
-          missing=""
-          [ -z "$KEYSTORE_BASE64" ] && missing="$missing KEYSTORE_BASE64"
-          [ -z "$STORE_PASSWORD" ] && missing="$missing STORE_PASSWORD"
-          [ -z "$KEY_ALIAS" ] && missing="$missing KEY_ALIAS"
-          [ -z "$KEY_PASSWORD" ] && missing="$missing KEY_PASSWORD"
-          if [ -n "$missing" ]; then
-            echo "::error::Missing required GitHub Repository Secrets:$missing"
-            echo "Add them under Settings -> Secrets and variables -> Actions -> Repository secrets so Release APKs share a permanent signing key."
+          if [ -n "$KEYSTORE_BASE64" ] && [ -n "$STORE_PASSWORD" ] && [ -n "$KEY_ALIAS" ] && [ -n "$KEY_PASSWORD" ]; then
+            printf '%s' "$KEYSTORE_BASE64" | tr -d '\r\n ' | base64 --decode > haut-box-release.jks
+            printf "storeFile=haut-box-release.jks\nstorePassword=%s\nkeyAlias=%s\nkeyPassword=%s\n" \
+              "$STORE_PASSWORD" "$KEY_ALIAS" "$KEY_PASSWORD" > keystore.properties
+            echo "Official release keystore configured (4-secret mode)."
+          elif [ -n "$SIGNING_MAIN" ]; then
+            python3 - <<'PY'
+          import base64, json, os, sys
+          raw = os.environ["SIGNING_MAIN"].strip()
+          try:
+              obj = json.loads(raw)
+              alias = obj["alias"].strip()
+              pw = obj["pass"].strip()
+              jks = base64.b64decode("".join(obj["jks"].split()))
+          except Exception as e:
+              print(f"::error::Secret MAIN is not a valid signing JSON bundle: {e}")
+              sys.exit(1)
+          print(f"::add-mask::{pw}")
+          with open("haut-box-release.jks", "wb") as f:
+              f.write(jks)
+          with open("keystore.properties", "w", encoding="ascii") as f:
+              f.write(f"storeFile=haut-box-release.jks\nstorePassword={pw}\nkeyAlias={alias}\nkeyPassword={pw}\n")
+          print("Official release keystore configured (MAIN bundle mode).")
+          PY
+          else
+            echo "::error::Missing official signing secrets! Set secret MAIN (JSON bundle) or the 4 secrets (KEYSTORE_BASE64, STORE_PASSWORD, KEY_ALIAS, KEY_PASSWORD)."
             exit 1
           fi
-          printf '%s' "$KEYSTORE_BASE64" | tr -d '\r\n ' | base64 --decode > haut-box-release.jks
-          printf "storeFile=haut-box-release.jks\nstorePassword=%s\nkeyAlias=%s\nkeyPassword=%s\n" \
-            "$STORE_PASSWORD" "$KEY_ALIAS" "$KEY_PASSWORD" > keystore.properties
-          echo "Official release keystore configured."
 
       - name: Build Universal Release APK
         run: |

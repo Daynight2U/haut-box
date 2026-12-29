@@ -108,6 +108,24 @@ class HautLibraryOpacTest {
     }
 
     @Test
+    fun `parseRawHttpResponse decodes chunked gzip body and rejects html gracefully`() {
+        val rawChunked = (
+            "HTTP/1.1 200 OK\r\n" +
+                "Transfer-Encoding: chunked\r\n" +
+                "Content-Type: application/json\r\n\r\n" +
+                "a\r\n{\"code\":0,\r\n" +
+                "c\r\n\"data\":null}\r\n" +
+                "0\r\n\r\n"
+            ).toByteArray(Charsets.ISO_8859_1)
+        assertEquals("{\"code\":0,\"data\":null}", HautLibraryOpacClient.parseRawHttpResponse(rawChunked))
+
+        val err = runCatching {
+            HautLibraryOpacClient.parseSearchResponse("<html><body onload='x()'>WAF</body></html>", "建筑", LibrarySearchField.ALL)
+        }.exceptionOrNull()
+        assertTrue(err != null && err.message!!.contains("非 JSON 网页"))
+    }
+
+    @Test
     fun `demoSearch filters books accurately`() {
         val res = HautLibraryOpacClient.demoSearch("算法")
         assertTrue(res.books.isNotEmpty())
