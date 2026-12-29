@@ -4,6 +4,10 @@ import cn.edu.haut.hautbox.core.auth.ZfAuth
 import cn.edu.haut.hautbox.core.net.ZfException
 import cn.edu.haut.hautbox.core.net.ZfHttp
 import cn.edu.haut.hautbox.data.api.ZfApi
+import cn.edu.haut.hautbox.data.store.AcademicSession
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -184,6 +188,39 @@ class ZfAuthFlowTest {
         assertEquals("李华", res.data.student.name)
         assertEquals(1, res.data.courses.size)
         assertEquals("编译原理", res.data.courses[0].name)
+    }
+
+    @Test
+    fun concurrentExpiredRequestsShareOneRenewal() = runBlocking {
+        var renewals = 0
+        val session = AcademicSession({ "20240001" to "secret123" }, { renewals++ }, { ZfHttp(baseUrl, "/jwglxt") })
+        session.http.restoreCookies(mapOf("JSESSIONID" to "expired"))
+        val results = List(3) { async { session.request { it.fetchSchedule() }.data.student.name } }.awaitAll()
+        assertEquals(listOf("李华", "李华", "李华"), results)
+        assertEquals(1, renewals)
+        assertEquals("AUTHED_COOKIE", session.http.cookies["JSESSIONID"])
+    }
+
+    @Test
+    fun closedSessionCannotSaveNewCookies() = runBlocking {
+        lateinit var session: AcademicSession
+        session = AcademicSession({
+            session.close()
+            "20240001" to "secret123"
+        }, { error("unexpected write") }, { ZfHttp(baseUrl, "/jwglxt") })
+        val failure = runCatching { session.request { it.fetchSchedule() } }.exceptionOrNull()
+        assertTrue(failure is kotlinx.coroutines.CancellationException)
+    }
+
+    @Test
+    fun renewalSeparatesCaptchaFromRejectedPassword() = runBlocking {
+        val session = AcademicSession({ "20240001" to "wrong" }, { error("unexpected write") }, { ZfHttp(baseUrl, "/jwglxt") })
+        captchaOn = true
+        val captcha = runCatching { session.request { it.fetchSchedule() } }.exceptionOrNull()
+        assertEquals("session", (captcha as ZfException).code)
+        captchaOn = false
+        val rejected = runCatching { session.request { it.fetchSchedule() } }.exceptionOrNull()
+        assertEquals("bad_credentials", (rejected as ZfException).code)
     }
 
     @Test

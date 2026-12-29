@@ -37,6 +37,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalFocusManager
@@ -60,13 +61,15 @@ import cn.edu.haut.hautbox.ui.theme.LocalHautTokens
 fun LoginScreen(
     loading: Boolean,
     error: String?,
-    onLogin: (username: String, password: String) -> Unit,
+    onLogin: (username: String, password: String, remember: Boolean) -> Unit,
     onDemoMode: () -> Unit,
+    initialUsername: String = "",
 ) {
     val t = LocalHautTokens.current
     val focus = LocalFocusManager.current
-    var username by remember { mutableStateOf("") }
+    var username by remember(initialUsername) { mutableStateOf(initialUsername) }
     var password by remember { mutableStateOf("") }
+    var rememberMe by remember { mutableStateOf(true) }
     var obscure by remember { mutableStateOf(true) }
     var localHint by remember { mutableStateOf<String?>(null) }
 
@@ -78,7 +81,7 @@ fun LoginScreen(
             return
         }
         localHint = null
-        onLogin(u, password)
+        onLogin(u, password, rememberMe)
     }
 
     val shownError = localHint ?: error
@@ -173,7 +176,44 @@ fun LoginScreen(
                     }
                 }
 
-                Spacer(modifier = Modifier.height(18.dp))
+                Spacer(modifier = Modifier.height(14.dp))
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .clickable(enabled = !loading) { rememberMe = !rememberMe }
+                        .padding(vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(18.dp)
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(if (rememberMe) t.primary else Color.Transparent)
+                            .border(1.2.dp, if (rememberMe) t.primary else t.borderStrong, RoundedCornerShape(6.dp)),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        if (rememberMe) {
+                            Text(text = "✓", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = Color.White)
+                        }
+                    }
+                    Spacer(modifier = Modifier.width(10.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "记住账号密码（会话过期自动续登）",
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = t.textPrimary,
+                        )
+                        Text(
+                            text = "密码仅在本机加密保存，退出登录后仅保留学号",
+                            fontSize = 10.5.sp,
+                            color = t.textTertiary,
+                        )
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(14.dp))
                 PrimaryGradientButton(
                     label = "登录教务系统",
                     loading = loading,
@@ -184,6 +224,7 @@ fun LoginScreen(
             Spacer(modifier = Modifier.height(16.dp))
             Surface(
                 onClick = onDemoMode,
+                enabled = !loading,
                 shape = CircleShape,
                 color = t.panelStrong,
                 border = BorderStroke(0.8.dp, t.border),

@@ -54,6 +54,9 @@ class ZfAuth(private val http: ZfHttp) {
             followRedirects = false,
         )
 
+        if (resp.body.contains("验证码错误")) {
+            throw ZfException("教务系统要求验证码，请稍后重试", code = "captcha")
+        }
         val failMatch = FAIL_RE.find(resp.body)
         if (failMatch != null) {
             throw ZfException("学号或密码不正确（${failMatch.value}）", code = "bad_credentials")
@@ -67,6 +70,9 @@ class ZfAuth(private val http: ZfHttp) {
             query = mapOf("jsdm" to "", "_t" to ms()),
             ajax = true,
         )
+        if (menu.status != 200) {
+            throw ZfException("教务登录验证失败（HTTP ${menu.status}）", code = "http_${menu.status}")
+        }
         val redirected = menu.finalPath.contains("login_slogin", ignoreCase = true)
         val stillLogin = menu.body.contains("id=\"csrftoken\"")
         if (redirected || stillLogin) {
@@ -81,7 +87,7 @@ class ZfAuth(private val http: ZfHttp) {
 
     companion object {
         private val CSRF_RE = Regex("""id="csrftoken"[^>]*value="([^"]+)"""")
-        private val FAIL_RE = Regex("""用户名或密码不正确|用户不存在|密码错误|验证码错误""")
+        private val FAIL_RE = Regex("""用户名或密码不正确|用户不存在|密码错误""")
 
         fun flag(html: String, id: String): String? =
             Regex("""id="$id"[^>]*value="?([^"\s>]*)?"?""").find(html)?.groupValues?.getOrNull(1)

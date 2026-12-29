@@ -382,6 +382,7 @@ class UiScreenshotTest {
             timer = FocusTimerController(clock = { fixedMillis }),
             onBack = {},
             onFinishNow = {},
+            noisePreset = cn.edu.haut.hautbox.data.campus.AmbientNoisePreset.RAIN,
             nowDate = fixedDate,
         )
     }
@@ -397,7 +398,7 @@ class UiScreenshotTest {
     }
 
     @Test fun loginDark() = snap("login_dark", ThemeSetting.DARK) {
-        LoginScreen(loading = false, error = null, onLogin = { _, _ -> }, onDemoMode = {})
+        LoginScreen(loading = false, error = null, onLogin = { _, _, _ -> }, onDemoMode = {}, initialUsername = "202414070108")
     }
 
     @Test fun wifiDark() = snap("wifi_dark", ThemeSetting.DARK) { s ->

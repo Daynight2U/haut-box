@@ -505,7 +505,7 @@ fun CampusHubScreen(
         AlertDialog(
             onDismissRequest = { showLogoutConfirm = false },
             title = { Text(if (state.demoMode) "退出演示模式？" else "退出登录？") },
-            text = { Text("将清除本机保存的会话 Cookie 与缓存，回到登录页。") },
+            text = { Text("将清除本机保存的教务密码、会话和缓存，保留学号供下次登录。") },
             confirmButton = {
                 TextButton(onClick = {
                     showLogoutConfirm = false

@@ -22,10 +22,10 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
@@ -44,7 +44,6 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import cn.edu.haut.hautbox.data.campus.AmbientNoiseEngine
 import cn.edu.haut.hautbox.data.campus.AmbientNoisePreset
 import cn.edu.haut.hautbox.data.campus.FocusAnalyzer
 import cn.edu.haut.hautbox.data.campus.FocusSession
@@ -75,6 +74,10 @@ fun FocusTimerScreen(
     onBack: () -> Unit,
     onFinishNow: () -> Unit,
     nowDate: LocalDate = LocalDate.now(),
+    noisePreset: AmbientNoisePreset = AmbientNoisePreset.OFF,
+    noiseVolume: Float = 0.6f,
+    onNoisePresetChange: (AmbientNoisePreset) -> Unit = {},
+    onNoiseVolumeChange: (Float) -> Unit = {},
 ) {
     val t = LocalHautTokens.current
     val haptic = LocalHapticFeedback.current
@@ -91,19 +94,6 @@ fun FocusTimerScreen(
     }
     val selectedCourse = timer.courseName
     var showCoursePicker by remember { mutableStateOf(false) }
-    var noisePreset by remember { mutableStateOf(AmbientNoisePreset.OFF) }
-    val noiseEngine = remember { AmbientNoiseEngine() }
-
-    LaunchedEffect(running, noisePreset) {
-        if (running && noisePreset != AmbientNoisePreset.OFF) {
-            noiseEngine.setPreset(noisePreset)
-        } else {
-            noiseEngine.stop()
-        }
-    }
-    DisposableEffect(Unit) {
-        onDispose { noiseEngine.stop() }
-    }
 
     // 仅在运行中按整秒对齐刷新本页；暂停时零开销
     val nowMs by produceState(initialValue = timer.now(), running) {
@@ -299,37 +289,79 @@ fun FocusTimerScreen(
 
                         Spacer(modifier = Modifier.height(14.dp))
 
-                        // 零资源实时合成环境白噪音切换
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
+                        // 环境声场（零资源实时合成：雨滴/翻书/鸟鸣/钢琴和弦，不再只是单调白噪音）
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            Text(text = "环境音", fontSize = 11.sp, color = t.textTertiary)
-                            for (preset in AmbientNoisePreset.entries) {
-                                val sel = noisePreset == preset
-                                Box(
-                                    modifier = Modifier
-                                        .clip(CircleShape)
-                                        .background(
-                                            if (sel) t.secondary.copy(alpha = if (t.isDark) 0.24f else 0.14f)
-                                            else t.well,
-                                        )
-                                        .border(
-                                            0.7.dp,
-                                            if (sel) t.secondary.copy(alpha = 0.45f) else t.border,
-                                            CircleShape,
-                                        )
-                                        .clickable {
-                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                            noisePreset = preset
-                                        }
-                                        .padding(horizontal = 10.dp, vertical = 4.dp),
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(text = "环境声场", fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, color = t.textSecondary)
+                                Spacer(modifier = Modifier.weight(1f))
+                                Text(
+                                    text = if (noisePreset == AmbientNoisePreset.OFF) "专注时伴你的声音" else noisePreset.hint,
+                                    fontSize = 10.5.sp,
+                                    color = t.textTertiary,
+                                )
+                            }
+                            for (rowPresets in AmbientNoisePreset.entries.chunked(3)) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 ) {
+                                    for (preset in rowPresets) {
+                                        val sel = noisePreset == preset
+                                        Box(
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .clip(CircleShape)
+                                                .background(
+                                                    if (sel) t.secondary.copy(alpha = if (t.isDark) 0.24f else 0.14f)
+                                                    else t.well,
+                                                )
+                                                .border(
+                                                    0.7.dp,
+                                                    if (sel) t.secondary.copy(alpha = 0.45f) else t.border,
+                                                    CircleShape,
+                                                )
+                                                .clickable {
+                                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                    onNoisePresetChange(preset)
+                                                }
+                                                .padding(vertical = 7.dp),
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            Text(
+                                                text = preset.label,
+                                                fontSize = 11.5.sp,
+                                                fontWeight = if (sel) FontWeight.SemiBold else FontWeight.Normal,
+                                                color = if (sel) t.secondary else t.textSecondary,
+                                                maxLines = 1,
+                                            )
+                                        }
+                                    }
+                                    repeat(3 - rowPresets.size) { Spacer(modifier = Modifier.weight(1f)) }
+                                }
+                            }
+                            if (noisePreset != AmbientNoisePreset.OFF) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text(text = "音量", fontSize = 11.sp, color = t.textTertiary)
+                                    Slider(
+                                        value = noiseVolume,
+                                        onValueChange = onNoiseVolumeChange,
+                                        valueRange = 0.05f..1f,
+                                        modifier = Modifier.weight(1f).height(28.dp),
+                                        colors = SliderDefaults.colors(
+                                            thumbColor = t.secondary,
+                                            activeTrackColor = t.secondary,
+                                        ),
+                                    )
                                     Text(
-                                        text = preset.label,
-                                        fontSize = 11.sp,
-                                        fontWeight = if (sel) FontWeight.SemiBold else FontWeight.Normal,
-                                        color = if (sel) t.secondary else t.textSecondary,
+                                        text = if (running) "播放中" else "开始专注后自动播放",
+                                        fontSize = 10.sp,
+                                        color = t.textTertiary,
                                     )
                                 }
                             }

@@ -214,13 +214,24 @@ class HautRepository(context: Context) {
     private val secure = SecureStore(appCtx, SECURE_PREFS)
     private val wifiCfg = AuthConfig(appCtx)
 
-    private val http = ZfHttp()
-    private val api = ZfApi(http)
-    private val auth = ZfAuth(http)
+    private fun newSession() = AcademicSession(::savedCredentials, ::persistCookies)
+    private var session = newSession()
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
     private val _state = MutableStateFlow(AppUiState())
     val state: StateFlow<AppUiState> = _state.asStateFlow()
+
+    fun lastLoginUser(): String =
+        prefs.getString("lastLoginUser", null) ?: prefs.getString("studentId", null).orEmpty()
+
+    private fun savedCredentials(): Pair<String, String>? {
+        val raw = secure.getString("zf_credentials") ?: return null
+        val obj = runCatching { JSONObject(raw) }.getOrNull() ?: return null
+        val user = obj.optString("user")
+        val pass = obj.optString("pass")
+        if (user.isBlank() || pass.isEmpty() || user != prefs.getString("studentId", null)) return null
+        return user to pass
+    }
 
     private var customCourses: List<Course> = emptyList()
     private var rawSyncedCourses: List<Course> = emptyList()
@@ -268,7 +279,7 @@ class HautRepository(context: Context) {
 
         val savedStudentId = prefs.getString("studentId", null)
         val savedStudentName = prefs.getString("studentName", null)
-        val restoredSession = restoreCookies()
+        val restoredSession = restoreCookies() || savedCredentials() != null
 
         _state.update {
             it.copy(
@@ -320,14 +331,25 @@ class HautRepository(context: Context) {
     }
 
     // ---------------------------------------------------------------- 登录 / 登出 / 演示
-    suspend fun login(username: String, password: String): Boolean {
+    suspend fun login(username: String, password: String, remember: Boolean = true): Boolean {
+        if (_state.value.loading || _state.value.loggedIn) return false
         _state.update { it.copy(loading = true, error = null) }
         return try {
-            withContext(Dispatchers.IO) { auth.login(username, password) }
-            persistCookies()
+            val previous = session
+            val fresh = newSession()
+            withContext(Dispatchers.IO) { ZfAuth(fresh.http).login(username, password) }
+            if (session !== previous || _state.value.demoMode) return false
+            previous.close()
+            session = fresh
+            secure.remove("zf_credentials")
+            persistCookies(fresh.http)
             prefs.edit()
                 .putString("studentId", username)
+                .putString("lastLoginUser", username)
                 .apply()
+            val saved = remember && secure.putEncrypted(
+                "zf_credentials", JSONObject().put("user", username).put("pass", password).toString(),
+            )
             cache.clearAll()
             val cur = TermCalendar.currentTerm()
             _state.update {
@@ -344,6 +366,9 @@ class HautRepository(context: Context) {
                     error = null,
                 )
             }
+            if (remember && !saved) {
+                android.widget.Toast.makeText(appCtx, "本机加密不可用，本次未保存教务密码", android.widget.Toast.LENGTH_LONG).show()
+            }
             refreshAll(force = true, silent = false, term = cur)
             true
         } catch (e: ZfException) {
@@ -356,8 +381,12 @@ class HautRepository(context: Context) {
     }
 
     fun logout() {
-        scope.launch(Dispatchers.IO) { auth.logout() }
+        val old = session
+        old.close()
+        session = newSession()
+        scope.launch(Dispatchers.IO) { ZfAuth(old.http).logout() }
         secure.remove("zf_cookies")
+        secure.remove("zf_credentials")
         cache.clearAll()
         WidgetData.clear(appCtx)
         WidgetRenderer.updateAll(appCtx)
@@ -365,6 +394,8 @@ class HautRepository(context: Context) {
         _state.update {
             it.copy(
                 loggedIn = false,
+                loading = false,
+                gradeLoading = false,
                 demoMode = false,
                 schedule = null,
                 exams = emptyList(),
@@ -450,13 +481,14 @@ class HautRepository(context: Context) {
             _state.update { it.copy(loading = true, error = null) }
         }
 
+        val account = session
         var anyError = false
         var latestSchedule = _state.value.schedule
 
         // 1. 课表
         if (force || !cache.isFresh("schedule", targetTerm.key, ttlOf("schedule"))) {
             try {
-                val res = withContext(Dispatchers.IO) {
+                val res = session.request { api ->
                     api.fetchSchedule(xnm = targetTerm.xnm, xqm = targetTerm.xqm)
                 }
                 val now = System.currentTimeMillis()
@@ -482,30 +514,39 @@ class HautRepository(context: Context) {
                 }
             } catch (e: ZfException) {
                 handleZfError(e)
+                if (e.code == "session" || e.code == "bad_credentials") return
                 anyError = true
             } catch (e: Exception) {
+                if (session !== account) return
                 _state.update { it.copy(error = "课表加载失败：${e.message}") }
                 anyError = true
             }
         }
 
+        if (session !== account) return
         // 2. 学期列表
         if (force || _state.value.terms.isEmpty() || !cache.isFresh("terms", "all", ttlOf("terms"))) {
             try {
-                val list = withContext(Dispatchers.IO) { api.fetchTerms() }
+                val list = session.request { it.fetchTerms() }
                 if (list.isNotEmpty()) {
                     val arr = JSONArray().apply { list.forEach { put(it.toJson()) } }.toString()
                     cache.put("terms", "all", arr)
                     _state.update { it.copy(terms = list) }
                 }
+            } catch (e: ZfException) {
+                if (e.code == "session" || e.code == "bad_credentials") {
+                    handleZfError(e)
+                    return
+                }
             } catch (_: Exception) {
             }
         }
 
+        if (session !== account) return
         // 3. 考试（严格隔离到 targetTerm）
         if (force || !cache.isFresh("exam", targetTerm.key, ttlOf("exam"))) {
             try {
-                val res = withContext(Dispatchers.IO) {
+                val res = session.request { api ->
                     api.fetchExams(xnm = targetTerm.xnm, xqm = targetTerm.xqm)
                 }
                 val now = System.currentTimeMillis()
@@ -517,16 +558,21 @@ class HautRepository(context: Context) {
                     )
                 }
             } catch (e: ZfException) {
-                if (e.code == "session") handleZfError(e)
+                if (e.code == "session" || e.code == "bad_credentials") {
+                    handleZfError(e)
+                    return
+                }
                 anyError = true
             } catch (_: Exception) {
                 anyError = true
             }
         }
 
+        if (session !== account) return
         // 4. 成绩
         if (force || !cache.isFresh("grade", targetTerm.key, ttlOf("grade", isActiveTerm = true))) {
             loadGrades(targetTerm, force = true, quiet = true)
+            if (session !== account) return
         }
 
         _state.update {
@@ -573,7 +619,7 @@ class HautRepository(context: Context) {
         if (!quiet) _state.update { it.copy(gradeLoading = true) }
         val prevGrades = _state.value.gradesByTerm[term.key].orEmpty()
         try {
-            val res = withContext(Dispatchers.IO) {
+            val res = session.request { api ->
                 api.fetchGrades(xnm = term.xnm, xqm = term.xqm)
             }
             val now = System.currentTimeMillis()
@@ -592,7 +638,8 @@ class HautRepository(context: Context) {
                     val list = ZfApi.parseGrades(fallback.raw, termKey = term.key, termLabel = term.displayLabel)
                     applyGrades(term, list, fallback.atMillis)
                 }
-            } else if (e.code == "session") {
+            }
+            if (e.code == "session" || e.code == "bad_credentials") {
                 handleZfError(e)
             }
         } catch (_: Exception) {
@@ -605,7 +652,9 @@ class HautRepository(context: Context) {
         if (_state.value.demoMode) return
         val options = _state.value.gradeTermOptions()
         _state.update { it.copy(gradeLoading = true) }
+        val account = session
         for (t in options) {
+            if (session !== account) return
             val isActive = t.key == _state.value.activeTerm?.key
             if (!cache.isFresh("grade", t.key, ttlOf("grade", isActiveTerm = isActive))) {
                 loadGrades(t, force = true, quiet = true)
@@ -1385,13 +1434,15 @@ class HautRepository(context: Context) {
     }
 
     private fun handleZfError(e: ZfException) {
-        _state.update { s ->
-            if (e.code == "session") {
-                secure.remove("zf_cookies")
-                s.copy(loggedIn = false, error = e.message)
-            } else {
-                s.copy(error = e.message)
-            }
+        if (e.code == "bad_credentials") secure.remove("zf_credentials")
+        if (e.code == "bad_credentials" || (e.code == "session" && savedCredentials() == null)) {
+            session.close()
+            session = newSession()
+            secure.remove("zf_cookies")
+            val message = if (e.code == "bad_credentials") "教务账号或密码已失效，请重新登录" else e.message
+            _state.update { it.copy(loggedIn = false, loading = false, gradeLoading = false, error = message) }
+        } else {
+            _state.update { it.copy(loading = false, error = e.message, offline = it.schedule != null) }
         }
     }
 
@@ -1403,15 +1454,15 @@ class HautRepository(context: Context) {
                 for (k in obj.keys()) put(k, obj.getString(k))
             }
             if (map.isEmpty()) return false
-            http.restoreCookies(map)
+            session.http.restoreCookies(map)
             true
         }.getOrDefault(false)
     }
 
-    private fun persistCookies() {
+    private fun persistCookies(http: ZfHttp) {
         val obj = JSONObject()
         for ((k, v) in http.cookies) obj.put(k, v)
-        secure.putString("zf_cookies", obj.toString())
+        secure.putEncrypted("zf_cookies", obj.toString())
     }
 
     private fun loadSavedTerm(): Term? {

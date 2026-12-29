@@ -87,6 +87,9 @@ class ZfApi(private val http: ZfHttp) {
 
     fun fetchTerms(): List<Term> {
         val resp = http.get("/cjcx/cjcx_cxDgXscj.html", query = mapOf("gnmkdm" to "N305005"))
+        if (resp.finalPath.contains("login_slogin", ignoreCase = true) || resp.body.contains("id=\"csrftoken\"")) {
+            throw ZfException("学期列表会话已过期", code = "session")
+        }
         val years = parseOptions(resp.body, "xnm")
         val qms = parseOptions(resp.body, "xqm")
         val thisYear = LocalDate.now().year + 1

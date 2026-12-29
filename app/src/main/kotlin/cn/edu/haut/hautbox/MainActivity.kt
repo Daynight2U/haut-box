@@ -48,10 +48,13 @@ import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -67,6 +70,8 @@ import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import cn.edu.haut.hautbox.data.campus.AppUpdateChecker
+import cn.edu.haut.hautbox.data.campus.AmbientNoiseEngine
+import cn.edu.haut.hautbox.data.campus.AmbientNoisePreset
 import cn.edu.haut.hautbox.data.campus.GradeReportRenderer
 import cn.edu.haut.hautbox.data.campus.PeerScheduleMatcher
 import cn.edu.haut.hautbox.data.campus.ScheduleExporter
@@ -189,8 +194,9 @@ class MainActivity : ComponentActivity() {
                     LoginScreen(
                         loading = state.loading,
                         error = state.error,
-                        onLogin = { u, p -> scope.launch { repo.login(u, p) } },
+                        onLogin = { u, p, remember -> scope.launch { repo.login(u, p, remember) } },
                         onDemoMode = { repo.enterDemoMode() },
+                        initialUsername = repo.lastLoginUser(),
                     )
                 } else {
                     HautMainShell(
@@ -282,6 +288,34 @@ fun HautMainShell(
 
     BackHandler(enabled = subRoute != SubRoute.NONE) {
         setSubRoute(SubRoute.NONE)
+    }
+
+    // 环境声场：提升到主壳层，跨页面不中断；专注进行中自动播放，暂停/结束自动停止
+    val noiseEngine = remember { AmbientNoiseEngine() }
+    var noisePresetOrd by rememberSaveable { mutableIntStateOf(0) }
+    var noiseVolume by rememberSaveable { mutableFloatStateOf(0.6f) }
+    var noisePreviewTick by remember { mutableIntStateOf(0) }
+    var noisePreviewing by remember { mutableStateOf(false) }
+    val noisePreset = AmbientNoisePreset.entries.getOrElse(noisePresetOrd) { AmbientNoisePreset.OFF }
+
+    LaunchedEffect(noisePreviewTick, focusTimer.isRunning, subRoute) {
+        if (focusTimer.isRunning || subRoute != SubRoute.FOCUS || noisePreset == AmbientNoisePreset.OFF) {
+            noisePreviewing = false
+        } else if (noisePreviewing) {
+            delay(7000)
+            noisePreviewing = false
+        }
+    }
+    LaunchedEffect(focusTimer.isRunning, noisePreset, noisePreviewing) {
+        if (noisePreset != AmbientNoisePreset.OFF && (focusTimer.isRunning || noisePreviewing)) {
+            noiseEngine.setPreset(noisePreset)
+        } else {
+            noiseEngine.stop()
+        }
+    }
+    LaunchedEffect(noiseVolume) { noiseEngine.setVolume(noiseVolume) }
+    DisposableEffect(Unit) {
+        onDispose { noiseEngine.stop() }
     }
 
     fun showMessage(msg: String) {
@@ -579,6 +613,14 @@ fun HautMainShell(
                             }
                         },
                         nowDate = nowDateTime.toLocalDate(),
+                        noisePreset = noisePreset,
+                        noiseVolume = noiseVolume,
+                        onNoisePresetChange = { p ->
+                            noisePresetOrd = p.ordinal
+                            noisePreviewing = !focusTimer.isRunning && p != AmbientNoisePreset.OFF
+                            noisePreviewTick++
+                        },
+                        onNoiseVolumeChange = { noiseVolume = it },
                     )
 
                     SubRoute.GUIDE -> CampusGuideScreen(

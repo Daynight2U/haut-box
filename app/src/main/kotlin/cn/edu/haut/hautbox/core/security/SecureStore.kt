@@ -21,6 +21,13 @@ class SecureStore(context: Context, prefsName: String = "haut_secure_v2") {
     private val prefs: SharedPreferences =
         context.applicationContext.getSharedPreferences(prefsName, Context.MODE_PRIVATE)
 
+    /** 教务凭据禁止明文降级。加密失败时也清掉旧账号的数据。 */
+    fun putEncrypted(key: String, value: String): Boolean {
+        val sealed = runCatching { encrypt(value) }.getOrNull()
+        prefs.edit().remove("$PREFIX_FALLBACK$key").putString("$PREFIX_ENC$key", sealed).apply()
+        return sealed != null
+    }
+
     fun putString(key: String, value: String) {
         val sealed = runCatching { encrypt(value) }.getOrNull()
         if (sealed != null) {
