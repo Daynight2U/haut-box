@@ -62,14 +62,19 @@ jobs:
             exit 1
           fi
           APKSIGNER=$(find "$ANDROID_HOME/build-tools" -name apksigner -type f | sort -V | tail -n 1)
-          CERTS=$("$APKSIGNER" verify --print-certs "$APK")
-          EXPECTED=5581878a92accd6aaf7519273e2d32a601dc3ff4fd9e7b69bdbddc098764da86
-          ACTUAL=$(sed -n 's/^Signer #[0-9]* certificate SHA-256 digest: //p' <<< "$CERTS")
-          if [[ "$ACTUAL" != "$EXPECTED" ]]; then
-            echo "::error::APK signer does not match the official HAUT BOX certificate"
-            exit 1
-          fi
-          echo "Verified HAUT BOX v$VERSION signing certificate SHA-256: $ACTUAL"
+          "$APKSIGNER" verify --print-certs-pem "$APK" > "$RUNNER_TEMP/apk-certs.pem"
+          python3 - "$RUNNER_TEMP/apk-certs.pem" <<'PY'
+          import hashlib, pathlib, re, ssl, sys
+          text = pathlib.Path(sys.argv[1]).read_text()
+          certs = re.findall(r"-----BEGIN CERTIFICATE-----.*?-----END CERTIFICATE-----", text, re.S)
+          if len(certs) != 1:
+              sys.exit(f"Expected one APK signing certificate, found {len(certs)}")
+          actual = hashlib.sha256(ssl.PEM_cert_to_DER_cert(certs[0])).hexdigest()
+          print(f"APK signing certificate SHA-256: {actual}")
+          if actual != "5581878a92accd6aaf7519273e2d32a601dc3ff4fd9e7b69bdbddc098764da86":
+              sys.exit("APK signer does not match the official HAUT BOX certificate")
+          PY
+          echo "Verified HAUT BOX v$VERSION"
           cp "$APK" "haut-box-v$VERSION-universal.apk"
 
       - name: Remove signing material
