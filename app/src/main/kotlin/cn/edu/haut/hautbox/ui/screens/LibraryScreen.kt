@@ -47,6 +47,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -56,8 +57,11 @@ import androidx.compose.ui.unit.sp
 import cn.edu.haut.hautbox.data.campus.BookHolding
 import cn.edu.haut.hautbox.data.campus.CatalogBook
 import cn.edu.haut.hautbox.data.campus.HautLibraryOpacClient
+import cn.edu.haut.hautbox.data.campus.LibraryAuthRequired
+import cn.edu.haut.hautbox.data.campus.LibraryWebSession
 import cn.edu.haut.hautbox.data.campus.LibraryHomeOverview
 import cn.edu.haut.hautbox.data.campus.LibrarySearchField
+import cn.edu.haut.hautbox.data.campus.LibrarySearchResult
 import cn.edu.haut.hautbox.ui.components.EmptyStateCard
 import cn.edu.haut.hautbox.ui.components.GlassCard
 import cn.edu.haut.hautbox.ui.components.GlassIconButton
@@ -81,6 +85,12 @@ fun LibraryScreen(
     onClearHistory: () -> Unit = {},
     onToggleSaveBook: (CatalogBook) -> Unit = {},
     onOpenWebUrl: ((String) -> Unit)? = null,
+    connectLibrary: @Composable (onConnected: () -> Unit, onCancel: () -> Unit) -> Unit = { connected, cancel ->
+        val home = HautLibraryOpacClient.webSearchUrl("", LibrarySearchField.ALL)
+        LibraryWebAccess(false, home, cancel, connected, { onOpenWebUrl?.invoke(home) }, resumeOnReturn = true)
+    },
+    search: (String, LibrarySearchField, Int, LibraryWebSession?) -> Result<LibrarySearchResult> =
+        { keyword, field, page, session -> HautLibraryOpacClient.searchBooks(keyword, field, page, session = session) },
 ) {
     val t = LocalHautTokens.current
     val scope = rememberCoroutineScope()
@@ -99,12 +109,34 @@ fun LibraryScreen(
     var isDemoFallback by remember { mutableStateOf(initialOverview?.isDemoFallback == true) }
     var selectedBook by remember { mutableStateOf<CatalogBook?>(null) }
 
+    var activeField by remember { mutableStateOf(field) }
+    var needsAuth by remember { mutableStateOf(false) }
+    var webQuery by remember { mutableStateOf<Pair<String, LibrarySearchField>?>(null) }
+    val context = LocalContext.current
+    val session = remember(context) { LibraryCookies.activeSession(context) }
+    var connecting by remember { mutableStateOf(false) }
+    var requestId by remember { mutableStateOf(0) }
+
+    fun clearResults() {
+        requestId++
+        connecting = false
+        query = ""
+        activeKeyword = null
+        searchBooks = null
+        errorMsg = null
+        needsAuth = false
+        loading = false
+        loadingMore = false
+        isDemoFallback = overview?.isDemoFallback == true
+    }
+
     fun loadHome() {
         loading = true
         errorMsg = null
         scope.launch {
-            val home = withContext(Dispatchers.IO) { HautLibraryOpacClient.fetchHomeOverview() }
+            val home = withContext(Dispatchers.IO) { HautLibraryOpacClient.fetchHomeOverview(session) }
             overview = home
+            if (activeKeyword != null) return@launch
             isDemoFallback = home.isDemoFallback
             loading = false
         }
@@ -116,65 +148,97 @@ fun LibraryScreen(
         }
     }
 
+    fun requestPage(keyword: String, target: LibrarySearchField, page: Int, allowConnect: Boolean = true) {
+        val id = ++requestId
+        needsAuth = false
+        isDemoFallback = false
+        loading = page == 1
+        loadingMore = page > 1
+        errorMsg = null
+        scope.launch {
+            val result = withContext(Dispatchers.IO) { search(keyword, target, page, session) }
+            if (id != requestId) return@launch
+            loading = false
+            loadingMore = false
+            result.onSuccess { r ->
+                activeField = r.field
+                searchBooks = if (page == 1) r.books else searchBooks.orEmpty() + r.books
+                totalCount = r.totalCount
+                currentPage = page
+            }.onFailure { err ->
+                if (page == 1) {
+                    searchBooks = emptyList()
+                    totalCount = 0
+                }
+                needsAuth = err is LibraryAuthRequired
+                errorMsg = err.message ?: "馆藏暂时无法连接"
+                // 每次用户请求至多接续一次认证，避免会话过期时循环跳转。
+                connecting = needsAuth && allowConnect && session != null
+            }
+        }
+    }
+
     fun executeSearch(kw: String = query, targetField: LibrarySearchField = field) {
         val clean = HautLibraryOpacClient.normalizeKeyword(kw, targetField)
         if (clean.isBlank()) {
-            activeKeyword = null
-            searchBooks = null
-            currentPage = 1
-            errorMsg = null
+            clearResults()
             return
         }
         keyboard?.hide()
         onRecordSearch(clean)
         query = clean
+        activeField = targetField
         activeKeyword = clean
-        currentPage = 1
-        loading = true
-        loadingMore = false
-        errorMsg = null
-        scope.launch {
-            val res = withContext(Dispatchers.IO) {
-                HautLibraryOpacClient.searchBooks(clean, targetField, page = 1)
-            }
-            loading = false
-            res.onSuccess { r ->
-                searchBooks = r.books
-                totalCount = r.totalCount
-                isDemoFallback = false
-            }.onFailure { err ->
-                searchBooks = emptyList()
-                totalCount = 0
-                isDemoFallback = false
-                errorMsg = "检索失败：${err.message ?: "网络连接异常，请检查网络后重试"}"
-            }
-        }
+        currentPage = 0
+        searchBooks = emptyList()
+        requestPage(clean, targetField, 1)
     }
 
     fun loadNextPage() {
         val kw = activeKeyword ?: return
-        if (loading || loadingMore) return
-        val nextPage = currentPage + 1
-        loadingMore = true
-        scope.launch {
-            val res = withContext(Dispatchers.IO) {
-                HautLibraryOpacClient.searchBooks(kw, field, page = nextPage)
-            }
-            loadingMore = false
-            res.onSuccess { r ->
-                if (r.books.isNotEmpty()) {
-                    currentPage = nextPage
-                    searchBooks = (searchBooks.orEmpty() + r.books)
-                    totalCount = maxOf(totalCount, r.totalCount)
-                }
-            }.onFailure { err ->
-                errorMsg = "加载下一页失败：${err.message ?: "网络异常"}"
-            }
-        }
+        if (!loading && !loadingMore) requestPage(kw, activeField, currentPage + 1)
+    }
+
+    if (connecting) {
+        connectLibrary(
+            {
+                connecting = false
+                activeKeyword?.let { requestPage(it, activeField, currentPage + 1, allowConnect = false) }
+            },
+            { connecting = false },
+        )
+        return
     }
 
     val displayedBooks = searchBooks ?: overview?.hotBooks ?: HautLibraryOpacClient.demoBooks()
     val keywords = overview?.hotKeywords ?: HautLibraryOpacClient.defaultKeywords
+
+    fun retry() {
+        val key = activeKeyword
+        if (key == null) loadHome()
+        else if (!searchBooks.isNullOrEmpty() && errorMsg != null) loadNextPage()
+        else executeSearch(key, activeField)
+    }
+
+    val officialUrl = HautLibraryOpacClient.webSearchUrl(activeKeyword.orEmpty(), activeField)
+    webQuery?.let { (keyword, searchField) ->
+        val url = HautLibraryOpacClient.webSearchUrl(keyword, searchField)
+        LibraryWebAccess(
+            hasQuery = keyword.isNotBlank(),
+            url = url,
+            onClose = { webQuery = null },
+            onExternal = { onOpenWebUrl?.invoke(url) },
+            onRetry = {
+                webQuery = null
+                when {
+                    keyword.isBlank() -> if (activeKeyword == null) loadHome()
+                    keyword == activeKeyword && searchField == activeField -> retry()
+                    else -> executeSearch(keyword, searchField)
+                }
+            },
+        )
+        return
+    }
 
     PageTopPadding {
         Row(
@@ -192,7 +256,7 @@ fun LibraryScreen(
             Spacer(modifier = Modifier.width(12.dp))
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = "libspace.haut.edu.cn · 零登录只读",
+                    text = "河南工业大学图书馆",
                     fontSize = 11.5.sp,
                     color = t.textTertiary,
                 )
@@ -204,18 +268,14 @@ fun LibraryScreen(
                     color = t.textPrimary,
                 )
             }
-            if (activeKeyword != null) {
-                GlassPillButton(
-                    label = "清空结果",
-                    showArrow = false,
-                    onClick = {
-                        query = ""
-                        activeKeyword = null
-                        searchBooks = null
-                        errorMsg = null
-                    },
-                )
-            }
+            GlassPillButton(
+                label = "移动馆藏",
+                showArrow = false,
+                onClick = {
+                    keyboard?.hide()
+                    webQuery = query to field
+                },
+            )
         }
 
         LazyColumn(
@@ -253,11 +313,9 @@ fun LibraryScreen(
                                 )
                             },
                             trailingIcon = {
-                                if (query.isNotEmpty()) {
+                                if (query.isNotEmpty() || activeKeyword != null) {
                                     IconButton(onClick = {
-                                        query = ""
-                                        activeKeyword = null
-                                        searchBooks = null
+                                        clearResults()
                                     }) {
                                         Icon(
                                             imageVector = HautIcons.Close,
@@ -396,7 +454,21 @@ fun LibraryScreen(
                 }
             }
 
-            if (errorMsg != null || isDemoFallback) {
+            if (needsAuth) {
+                item {
+                    GlassCard(modifier = Modifier.fillMaxWidth()) {
+                        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                            Text("馆藏会话尚未连接", color = t.textPrimary, fontWeight = FontWeight.Bold)
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                GlassPillButton(label = "继续检索", accent = true, showArrow = false, onClick = { retry() })
+                                if (onOpenWebUrl != null) {
+                                    GlassPillButton(label = "浏览器查书", showArrow = false, onClick = { onOpenWebUrl(officialUrl) })
+                                }
+                            }
+                        }
+                    }
+                }
+            } else if (errorMsg != null || isDemoFallback) {
                 item {
                     Row(
                         modifier = Modifier
@@ -421,8 +493,7 @@ fun LibraryScreen(
                             color = t.primary,
                             modifier = Modifier
                                 .clickable {
-                                    if (activeKeyword != null) executeSearch(activeKeyword!!, field)
-                                    else loadHome()
+                                    retry()
                                 }
                                 .padding(horizontal = 6.dp, vertical = 2.dp),
                         )
@@ -433,7 +504,7 @@ fun LibraryScreen(
                                 fontWeight = FontWeight.SemiBold,
                                 color = t.secondary,
                                 modifier = Modifier
-                                    .clickable { onOpenWebUrl(HautLibraryOpacClient.OPAC_WEB_URL) }
+                                    .clickable { onOpenWebUrl(officialUrl) }
                                     .padding(horizontal = 4.dp, vertical = 2.dp),
                             )
                         }
@@ -441,7 +512,7 @@ fun LibraryScreen(
                 }
             }
 
-            item {
+            if (!loading && (errorMsg == null || displayedBooks.isNotEmpty())) item {
                 SectionEyebrow(
                     if (activeKeyword != null) "检索结果 · 共 $totalCount 册相关（${displayedBooks.size} 条）"
                     else "热门馆藏推荐",
@@ -459,7 +530,7 @@ fun LibraryScreen(
                         CircularProgressIndicator(color = t.primary, strokeWidth = 2.5.dp)
                     }
                 }
-            } else if (displayedBooks.isEmpty()) {
+            } else if (displayedBooks.isEmpty() && !needsAuth) {
                 item {
                     EmptyStateCard(
                         icon = HautIcons.Book,
@@ -479,7 +550,7 @@ fun LibraryScreen(
                 itemsIndexed(displayedBooks, key = { idx, it -> "${idx}_${it.bibId}_${it.callNo}" }) { _, book ->
                     CatalogBookCard(book = book, onClick = { selectedBook = book })
                 }
-                if (activeKeyword != null && displayedBooks.size < totalCount) {
+                if (!needsAuth && activeKeyword != null && displayedBooks.size < totalCount) {
                     item {
                         Box(
                             modifier = Modifier
@@ -510,6 +581,7 @@ fun LibraryScreen(
         val bookKey = book.bibId.ifBlank { "${book.title}::${book.callNo}" }
         val isSaved = savedBooks.any { it.bibId.ifBlank { "${it.title}::${it.callNo}" } == bookKey }
         BookHoldingsSheet(
+            session = session,
             book = book,
             isSaved = isSaved,
             onToggleSave = { onToggleSaveBook(book) },
@@ -598,6 +670,7 @@ private fun CatalogBookCard(
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun BookHoldingsSheet(
+    session: LibraryWebSession?,
     book: CatalogBook,
     isSaved: Boolean,
     onToggleSave: () -> Unit,
@@ -610,7 +683,7 @@ private fun BookHoldingsSheet(
 
     LaunchedEffect(book.bibId) {
         if (book.inlineHoldings.isEmpty()) {
-            val res = withContext(Dispatchers.IO) { HautLibraryOpacClient.fetchHoldings(book) }
+            val res = withContext(Dispatchers.IO) { HautLibraryOpacClient.fetchHoldings(book, session) }
             loadingHoldings = false
             res.onSuccess { holdings = it }
                 .onFailure { holdingsError = it.message ?: "馆藏详情获取失败" }

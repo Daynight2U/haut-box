@@ -288,7 +288,7 @@ fun CampusHubScreen(
                             icon = HautIcons.Book,
                             title = "图书馆 OPAC",
                             value = "馆藏检索",
-                            subtitle = "零登录查书 · 索书号定位",
+                            subtitle = "查书 · 馆藏位置与借阅状态",
                             accent = t.primary,
                             badge = "直连",
                             onClick = onOpenLibrary,

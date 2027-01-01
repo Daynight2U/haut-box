@@ -15,7 +15,6 @@ import java.util.Locale
 import java.util.zip.GZIPInputStream
 import javax.net.ssl.HttpsURLConnection
 import javax.net.ssl.SNIHostName
-import javax.net.ssl.SSLPeerUnverifiedException
 import javax.net.ssl.SSLSocket
 
 enum class LibrarySearchField(
@@ -74,23 +73,58 @@ data class LibrarySearchResult(
     val books: List<CatalogBook>,
 )
 
-/**
- * 河南工业大学图书馆移动馆藏（libspace.haut.edu.cn）轻量 HTTPS JSON 客户端。
- *
- * 实测修复：
- * 1. `libspace.haut.edu.cn` 同时存在 CERNET IPv6 (`2001:250:4803::31`) 与 IPv4 (`202.196.16.31`)。
- *    由于 `HttpsURLConnection` 不允许直接对 IP URL 改写 `Host` 头，此处使用原生 `SSLSocket`
- *    直连 IPv4 并显式发送 `SNI = libspace.haut.edu.cn`、严格执行系统 `HostnameVerifier` 证书校验
- *    及 `Host: libspace.haut.edu.cn` 请求头，彻底绕过 5G IPv6 异常路由，失败时再回退默认 `HttpsURLConnection`。
- * 2. 真实 `/bibs/{id}/holdings` 返回 `data.holdings` 为 JSON 字符串，复本字段为驼峰 `callNo`/`barCode`/`status`/`itemsAvailable`/`dueDate`。
- */
+class LibraryAuthRequired : IOException("学校要求统一身份认证，请打开馆藏页完成认证。")
+
+/** 仅用于学校馆藏接口，认证会话由应用内学校网页管理。 */
+interface LibraryWebSession {
+    val userAgent: String? get() = null
+    fun cookiesFor(url: String): String?
+    fun acceptCookie(url: String, cookie: String)
+}
+
 object HautLibraryOpacClient {
 
-    const val OPAC_WEB_URL = "https://libspace.haut.edu.cn/space/searchList"
+    const val OPAC_WEB_URL = "https://libspace.haut.edu.cn/mspace/searchList"
     private const val OPAC_HOST = "libspace.haut.edu.cn"
     private const val OPAC_BASE = "https://$OPAC_HOST/meta-local/opac"
+    internal const val SEARCH_URL = "$OPAC_BASE/search/"
     private const val UA =
         "Mozilla/5.0 (Linux; Android 15; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
+
+    // 学校移动馆藏使用同一组请求头标识检索入口，系统 HTTPS 与直连保持一致。
+    internal val mobileHeaders = mapOf(
+        "User-Agent" to UA,
+        "Accept" to "application/json, text/plain, */*",
+        "Origin" to "https://$OPAC_HOST",
+        "Referer" to OPAC_WEB_URL,
+        "X-Hw-Lang" to "chi",
+        "X-Hw-explorer" to "m",
+    )
+
+    const val WEB_VPN = "https://dh.haut.edu.cn/"
+
+    fun webSearchUrl(keyword: String, field: LibrarySearchField): String {
+        val clean = normalizeKeyword(keyword, field)
+        if (clean.isEmpty()) return "https://$OPAC_HOST/mspace/index"
+        val type = if (field == LibrarySearchField.ALL) "keyword" else field.fieldCode
+        val match = when (field) {
+            LibrarySearchField.ISBN -> "完全匹配"
+            LibrarySearchField.CALL_NO -> "前方匹配"
+            else -> "任意匹配"
+        }
+        fun encode(value: String) = URLEncoder.encode(value, "UTF-8").replace("+", "%20")
+        return "$OPAC_WEB_URL?strSearchType=$type&strText=${encode(clean)}&optr=${encode(match)}"
+    }
+
+    internal fun checkedResponse(raw: String): String {
+        val text = raw.trimStart { it.isWhitespace() || it == '\uFEFF' }
+        if (text.startsWith("{")) return text
+        if (text.contains("统一认证") || text.contains("统一身份认证") ||
+            text.contains("authserver/login", true) || text.contains("/cas/login", true)) {
+            throw LibraryAuthRequired()
+        }
+        throw IOException("图书馆返回了非 JSON 网页，请打开馆藏页查看。")
+    }
 
     val defaultKeywords = listOf(
         "数据结构", "高等数学", "Python", "操作系统",
@@ -138,13 +172,13 @@ object HautLibraryOpacClient {
             .toString()
     }
 
-    fun fetchHomeOverview(): LibraryHomeOverview {
+    fun fetchHomeOverview(session: LibraryWebSession? = null): LibraryHomeOverview {
         val trends = runCatching {
-            parseTopSearchTrends(httpGet("$OPAC_BASE/commend/top_search_trend?size=10&range=30"))
+            parseTopSearchTrends(httpGet("$OPAC_BASE/commend/top_search_trend?size=10&range=30", session))
         }.getOrDefault(emptyList())
 
         val hotBooks = runCatching {
-            parseHotBooks(httpGet("$OPAC_BASE/commend/hot1?count=8"))
+            parseHotBooks(httpGet("$OPAC_BASE/commend/hot1?count=8", session))
         }.getOrDefault(emptyList())
 
         return if (hotBooks.isEmpty() && trends.isEmpty()) {
@@ -167,12 +201,13 @@ object HautLibraryOpacClient {
         field: LibrarySearchField = LibrarySearchField.ALL,
         page: Int = 1,
         pageSize: Int = 20,
+        session: LibraryWebSession? = null,
     ): Result<LibrarySearchResult> = runCatching {
         val clean = normalizeKeyword(keyword, field)
         require(clean.isNotEmpty()) { "请输入检索关键词" }
 
         var result = parseSearchResponse(
-            rawJson = httpPostJson("$OPAC_BASE/search?disable_facet=true", buildSearchPayload(clean, field, page, pageSize)),
+            rawJson = httpPostJson(SEARCH_URL, buildSearchPayload(clean, field, page, pageSize), session),
             keyword = clean,
             field = field,
         )
@@ -180,7 +215,7 @@ object HautLibraryOpacClient {
             val fallbackKw = normalizeKeyword(keyword, LibrarySearchField.ALL)
             if (fallbackKw.isNotEmpty()) {
                 result = parseSearchResponse(
-                    rawJson = httpPostJson("$OPAC_BASE/search?disable_facet=true", buildSearchPayload(fallbackKw, LibrarySearchField.ALL, 1, pageSize)),
+                    rawJson = httpPostJson(SEARCH_URL, buildSearchPayload(fallbackKw, LibrarySearchField.ALL, 1, pageSize), session),
                     keyword = fallbackKw,
                     field = LibrarySearchField.ALL,
                 )
@@ -189,12 +224,12 @@ object HautLibraryOpacClient {
         result
     }
 
-    fun fetchHoldings(book: CatalogBook): Result<List<BookHolding>> = runCatching {
+    fun fetchHoldings(book: CatalogBook, session: LibraryWebSession? = null): Result<List<BookHolding>> = runCatching {
         val safeId = book.bibId.trim().replace(Regex("""[^A-Za-z0-9_-]"""), "")
         if (safeId.isEmpty() || safeId.startsWith("demo-")) {
             return@runCatching book.inlineHoldings
         }
-        val raw = httpGet("$OPAC_BASE/bibs/${URLEncoder.encode(safeId, "UTF-8")}/holdings?isMobile=1&relateStat=1")
+        val raw = httpGet("$OPAC_BASE/bibs/${URLEncoder.encode(safeId, "UTF-8")}/holdings?isMobile=1&relateStat=1", session)
         parseHoldingsDetail(raw).ifEmpty { book.inlineHoldings }
     }
 
@@ -246,12 +281,11 @@ object HautLibraryOpacClient {
         keyword: String,
         field: LibrarySearchField,
     ): LibrarySearchResult {
-        val trimmed = rawJson.trimStart()
-        if (!trimmed.startsWith("{")) {
-            val snippet = stripHtml(trimmed).take(90).ifBlank { trimmed.take(90) }
-            throw IOException("图书馆返回了非 JSON 网页（可能被校园网关/防火墙拦截）：$snippet")
+        val root = try {
+            JSONObject(checkedResponse(rawJson))
+        } catch (_: org.json.JSONException) {
+            throw IOException("图书馆返回的数据不完整，请重试。")
         }
-        val root = JSONObject(trimmed)
         check(root.optInt("code", -1) == 0) {
             root.optString("msg", "").ifBlank { "馆藏检索服务繁忙，请稍后重试" }
         }
@@ -374,39 +408,25 @@ object HautLibraryOpacClient {
     private fun stripHtml(s: String): String =
         s.replace(Regex("""<[^>]+>"""), "").replace(Regex("""\s+"""), " ").trim()
 
-    private fun httpGet(urlStr: String): String =
-        requestWithIpv4First(method = "GET", urlStr = urlStr, jsonBody = null)
+    private fun httpGet(urlStr: String, session: LibraryWebSession? = null): String =
+        request("GET", urlStr, null, session)
 
-    private fun httpPostJson(urlStr: String, body: String): String =
-        requestWithIpv4First(method = "POST", urlStr = urlStr, jsonBody = body)
+    private fun httpPostJson(urlStr: String, body: String, session: LibraryWebSession?): String =
+        request("POST", urlStr, body, session)
 
-    /**
-     * 先尝试原生 IPv4 SSLSocket 直连（显式 SNI + Host: libspace.haut.edu.cn + 完整证书校验），
-     * 规避 5G 下 IPv6 `2001:250:4803::31` 丢包或异常网页；若不可用则自动回退系统 HttpURLConnection。
-     */
-    private fun requestWithIpv4First(method: String, urlStr: String, jsonBody: String?): String {
-        val parsed = URL(urlStr)
-        var ipv4Err: Throwable? = null
-        if (parsed.protocol.equals("https", ignoreCase = true) && parsed.host.equals(OPAC_HOST, ignoreCase = true)) {
-            val directAttempt = runCatching {
-                directIpv4Https(method, parsed, jsonBody)
-            }
-            if (directAttempt.isSuccess) {
-                val txt = directAttempt.getOrThrow()
-                if (txt.trimStart().let { it.startsWith("{") || it.startsWith("[") }) {
-                    return txt
-                }
-                ipv4Err = IOException("IPv4 直连返回非 JSON：${txt.trimStart().take(120)}")
-            } else {
-                ipv4Err = directAttempt.exceptionOrNull()
-            }
+    private fun request(method: String, urlStr: String, jsonBody: String?, session: LibraryWebSession?): String {
+        require(urlStr.startsWith("$OPAC_BASE/"))
+        // 网页认证后使用系统 HTTPS 客户端，Cookie 只交给原始馆藏地址。
+        if (session != null) return checkedResponse(standardHttp(method, urlStr, jsonBody, session))
+        val direct = runCatching { checkedResponse(directIpv4Https(method, URL(urlStr), jsonBody)) }
+        direct.getOrNull()?.let { return it }
+        // 明确要求认证或 TLS 校验失败时不再发送第二个匿名请求。
+        when (val failure = direct.exceptionOrNull()) {
+            is LibraryAuthRequired -> throw failure
+            is javax.net.ssl.SSLPeerUnverifiedException -> throw failure
+            is javax.net.ssl.SSLHandshakeException -> throw failure
         }
-
-        val fallback = runCatching {
-            standardHttp(method, urlStr, jsonBody)
-        }
-        if (fallback.isSuccess) return fallback.getOrThrow()
-        throw (fallback.exceptionOrNull() ?: ipv4Err ?: IOException("馆藏检索请求失败"))
+        return checkedResponse(standardHttp(method, urlStr, jsonBody, null))
     }
 
     private fun directIpv4Https(method: String, parsed: URL, jsonBody: String?): String {
@@ -419,11 +439,15 @@ object HautLibraryOpacClient {
         val bodyBytes = jsonBody?.toByteArray(Charsets.UTF_8)
 
         val rawSock = Socket()
-        rawSock.connect(InetSocketAddress(ipv4, port), 9_000)
-        rawSock.soTimeout = 14_000
-
-        val sslSock = (HttpsURLConnection.getDefaultSSLSocketFactory()
-            .createSocket(rawSock, OPAC_HOST, port, true) as SSLSocket)
+        val sslSock = try {
+            rawSock.connect(InetSocketAddress(ipv4, port), 4_000)
+            rawSock.soTimeout = 8_000
+            HttpsURLConnection.getDefaultSSLSocketFactory()
+                .createSocket(rawSock, OPAC_HOST, port, true) as SSLSocket
+        } catch (e: Exception) {
+            rawSock.close()
+            throw e
+        }
         return sslSock.use { sock ->
             val params = sock.sslParameters
             params.serverNames = listOf(SNIHostName(OPAC_HOST))
@@ -434,13 +458,8 @@ object HautLibraryOpacClient {
             val reqHead = buildString {
                 append("$method $path HTTP/1.1\r\n")
                 append("Host: $OPAC_HOST\r\n")
-                append("User-Agent: $UA\r\n")
-                append("Accept: application/json, text/plain, */*\r\n")
-                append("Accept-Encoding: gzip\r\n")
-                append("Origin: https://$OPAC_HOST\r\n")
-                append("Referer: $OPAC_WEB_URL\r\n")
-                append("X-Hw-Lang: chi\r\n")
-                append("X-Requested-With: XMLHttpRequest\r\n")
+                mobileHeaders.forEach { (key, value) -> append("$key: $value\r\n") }
+                append("Accept-Encoding: identity\r\n")
                 if (bodyBytes != null) {
                     append("Content-Type: application/json; charset=UTF-8\r\n")
                     append("Content-Length: ${bodyBytes.size}\r\n")
@@ -497,6 +516,7 @@ object HautLibraryOpacClient {
             bodyBytes = decodeChunked(bodyBytes)
         }
         val text = decodeBodyBytes(bodyBytes)
+        if (statusCode in 300..399 || statusCode == 401 || statusCode == 403) throw LibraryAuthRequired()
         if (statusCode !in 200..299) {
             throw IOException("图书馆接口异常（HTTP $statusCode）")
         }
@@ -548,27 +568,31 @@ object HautLibraryOpacClient {
         }
     }
 
-    private fun standardHttp(method: String, urlStr: String, jsonBody: String?): String {
+    private fun standardHttp(method: String, urlStr: String, jsonBody: String?, session: LibraryWebSession?): String {
         val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
             requestMethod = method
+            instanceFollowRedirects = false
+            session?.cookiesFor(urlStr)?.takeIf { it.isNotBlank() }?.let { setRequestProperty("Cookie", it) }
             connectTimeout = 10_000
             readTimeout = 15_000
-            setRequestProperty("User-Agent", UA)
-            setRequestProperty("Accept", "application/json, text/plain, */*")
-            setRequestProperty("Origin", "https://$OPAC_HOST")
-            setRequestProperty("Referer", OPAC_WEB_URL)
-            setRequestProperty("X-Hw-Lang", "chi")
-            setRequestProperty("X-Requested-With", "XMLHttpRequest")
+            useCaches = false
+            mobileHeaders.forEach { (key, value) -> setRequestProperty(key, value) }
+            session?.userAgent?.let { setRequestProperty("User-Agent", it) }
             if (jsonBody != null) {
                 val bytes = jsonBody.toByteArray(Charsets.UTF_8)
                 doOutput = true
                 setRequestProperty("Content-Type", "application/json; charset=UTF-8")
-                setFixedLengthStreamingMode(bytes.size)
                 outputStream.use { it.write(bytes) }
             }
         }
         return try {
             val code = conn.responseCode
+            if (session != null && code in 200..299) {
+                conn.headerFields.forEach { (key, values) ->
+                    if (key.equals("Set-Cookie", true)) values.forEach { session.acceptCookie(urlStr, it) }
+                }
+            }
+            if (code in 300..399 || code == 401 || code == 403) throw LibraryAuthRequired()
             val stream = if (code in 200..299) conn.inputStream else conn.errorStream
             if (stream == null) throw IOException("图书馆服务返回空响应（HTTP $code）")
             val raw = ByteArrayOutputStream().use { buf ->

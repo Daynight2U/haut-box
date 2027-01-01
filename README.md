@@ -93,7 +93,7 @@
 
 ### 4. 校园百宝箱与工具生态
 - **DDL 倒计时**：记录实验报告、课程作业与待办，红/橙/蓝紧迫色阶分级，支持快捷截止预设、关联课程与撤销删除，导出 `.ics` 时自动附带提前 2 小时提醒；
-- **图书馆 OPAC (`libspace.haut.edu.cn`)**：零登录多字段查书，支持**最近搜索历史**、热搜词与**离线书单收藏**（无网时在书架边也能查看索书号）；
+- **图书馆 OPAC (`libspace.haut.edu.cn`)**：支持原生检索与学校移动馆藏网页，可带关键词和检索字段切换，自动复用馆藏会话，需要统一认证时登录后继续原查询，支持**最近搜索历史**、热搜词与**离线书单收藏**（无网时在书架边也能查看索书号）；
 - **宿舍智能水电 (`xqh5.17wanxiao.com`)**：完美校园 `customerCode=43` HTTPS POST 表单在线查询 + 手工抄表 + Canvas 走势折线 + 日均耗电与预计可用天数推算及低电量预警；
 - **抗杀后台番茄专注钟（内置 0 KB 合成环境白噪音）**：基于**挂钟结束时间戳**驱动（无漂移，进程被回收重启仍可恢复进度），切到其他页面时底部浮现实时进度胶囊，内置纯数学 `AudioTrack` 实时合成的**「雨夜窗边 / 图书馆 / 林间溪流 / 夜读钢琴」**（0 KB 音频资源），按真实专注分钟入库，附近 7 日柱状图；
 - **双校区指南**：莲花街 / 嵩山路校区切换，结合课表高亮今日 5 大节空课自习时段、开放教学楼、食堂营业时间及一键复制/拨号校内热线；
@@ -142,7 +142,7 @@ cd haut-box
 # 产物：app/build/outputs/apk/release/app-release.apk
 ```
 
-预编译通用安装包：[`release/haut-box-v2.6.2-universal.apk`](release/haut-box-v2.6.2-universal.apk)（已配置 `.github/workflows/ci.yml` 与 `release.yml` 自动测试与发版）。
+[下载 v2.6.2 通用安装包](https://github.com/Daynight2U/haut-box/releases/download/v2.6.2/haut-box-v2.6.2-universal.apk)（已配置 `.github/workflows/ci.yml` 与 `release.yml` 自动测试与发版）。
 
 ---
 

@@ -8,6 +8,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onRoot
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.performClick
 import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -329,6 +332,57 @@ class UiScreenshotTest {
             onLogout = {},
             nowDate = fixedDate,
         )
+    }
+
+    @Test fun libraryResumesSameSearchAfterLogin() {
+        val searches = java.util.concurrent.CopyOnWriteArrayList<String>()
+        snap("library_session_start", ThemeSetting.DARK) {
+            LibraryScreen(
+                onBack = {},
+                initialOverview = LibraryHomeOverview(listOf("建筑"), emptyList()),
+                connectLibrary = { connected, _ -> androidx.compose.runtime.LaunchedEffect(Unit) { connected() } },
+                search = { keyword, field, page, _ ->
+                    searches.add("$keyword/$field/$page")
+                    if (searches.size == 1) Result.failure(cn.edu.haut.hautbox.data.campus.LibraryAuthRequired())
+                    else Result.success(HautLibraryOpacClient.parseSearchResponse(
+                        """{"code":0,"data":{"total":1,"dataList":[{"title":"中国建筑史","bibId":"test"}]}}""", keyword, field,
+                    ))
+                },
+            )
+        }
+        composeRule.onNodeWithText("建筑").performClick()
+        composeRule.waitUntil(6000) { composeRule.onAllNodesWithText("中国建筑史").fetchSemanticsNodes().isNotEmpty() }
+        org.junit.Assert.assertEquals(listOf("建筑/ALL/1", "建筑/ALL/1"), searches.toList())
+        composeRule.onRoot().captureRoboImage("build/outputs/roborazzi/library_resumed.png")
+    }
+
+    @Test fun libraryAuthentication() {
+        var opened = ""
+        snap("library_before_auth", ThemeSetting.DARK) {
+            LibraryScreen(
+                onBack = {},
+                initialOverview = LibraryHomeOverview(listOf("数据结构"), emptyList()),
+                onOpenWebUrl = { opened = it },
+                connectLibrary = { _, cancel -> androidx.compose.runtime.LaunchedEffect(Unit) { cancel() } },
+                search = { keyword, field, _, _ ->
+                    runCatching {
+                        HautLibraryOpacClient.parseSearchResponse(
+                            "<html><body>统一认证中心跳转中... const urlParams = new URLSearchParams</body></html>",
+                            keyword, field,
+                        )
+                    }
+                },
+            )
+        }
+        composeRule.onNodeWithText("数据结构").performClick()
+        composeRule.waitUntil(5000) {
+            composeRule.onAllNodesWithText("继续检索").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithText("urlParams", substring = true).assertDoesNotExist()
+        composeRule.onNodeWithText("共 0 册", substring = true).assertDoesNotExist()
+        composeRule.onRoot().captureRoboImage("build/outputs/roborazzi/library_auth.png")
+        composeRule.onNodeWithText("浏览器查书").performClick()
+        org.junit.Assert.assertTrue(opened.contains("/mspace/searchList?strSearchType=keyword&strText=%E6%95%B0%E6%8D%AE%E7%BB%93%E6%9E%84&optr="))
     }
 
     @Test fun libraryDark() = snap("library_dark", ThemeSetting.DARK) { s ->

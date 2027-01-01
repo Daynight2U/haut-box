@@ -126,6 +126,38 @@ class HautLibraryOpacTest {
     }
 
     @Test
+    fun authHtmlIsActionableWithoutShowingScript() {
+        val body = "<html><body>统一认证中心跳转中...<script>const urlParams = new URLSearchParams(window.location.search);</script></body></html>"
+        val failure = runCatching {
+            HautLibraryOpacClient.parseSearchResponse(body, "数据结构", LibrarySearchField.ALL)
+        }.exceptionOrNull()
+        assertTrue(failure is cn.edu.haut.hautbox.data.campus.LibraryAuthRequired)
+        assertFalse(failure!!.message!!.contains("urlParams"))
+        assertEquals("{\"code\":0}", HautLibraryOpacClient.checkedResponse("\uFEFF  {\"code\":0}"))
+    }
+
+    @Test
+    fun officialWebSearchCarriesEncodedQueryAndField() {
+        val url = HautLibraryOpacClient.webSearchUrl("数据结构", LibrarySearchField.ALL)
+        assertEquals("https://libspace.haut.edu.cn/mspace/searchList?strSearchType=keyword&strText=数据结构&optr=任意匹配",
+            java.net.URLDecoder.decode(url, "UTF-8"))
+        val title = HautLibraryOpacClient.webSearchUrl("C++ & Java", LibrarySearchField.TITLE)
+        assertTrue(title.contains("strSearchType=titles&strText=C%2B%2B%20%26%20Java&optr="))
+        for ((field, match) in listOf(LibrarySearchField.ISBN to "完全匹配", LibrarySearchField.CALL_NO to "前方匹配")) {
+            val link = HautLibraryOpacClient.webSearchUrl("123", field)
+            assertTrue(java.net.URLDecoder.decode(link, "UTF-8").endsWith("&optr=$match"))
+        }
+    }
+
+    @Test
+    fun mobileCatalogUsesMobileSearchAndHeaders() {
+        assertEquals("https://libspace.haut.edu.cn/meta-local/opac/search/", HautLibraryOpacClient.SEARCH_URL)
+        assertEquals("m", HautLibraryOpacClient.mobileHeaders["X-Hw-explorer"])
+        assertEquals("https://libspace.haut.edu.cn/mspace/searchList", HautLibraryOpacClient.mobileHeaders["Referer"])
+        assertEquals("https://libspace.haut.edu.cn/mspace/index", HautLibraryOpacClient.webSearchUrl("", LibrarySearchField.ALL))
+    }
+
+    @Test
     fun `demoSearch filters books accurately`() {
         val res = HautLibraryOpacClient.demoSearch("算法")
         assertTrue(res.books.isNotEmpty())

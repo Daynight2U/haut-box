@@ -899,7 +899,10 @@ fun HautMainShell(
                                             repo.clearCache()
                                             showMessage("本地报文缓存已清除")
                                         },
-                                        onLogout = { repo.logout() },
+                                        onLogout = {
+                                            cn.edu.haut.hautbox.ui.screens.LibraryCookies.clear()
+                                            repo.logout()
+                                        },
                                         nowDate = nowDateTime.toLocalDate(),
                                     )
                                 }
