@@ -1,6 +1,8 @@
 name: Release APK
 
 on:
+  # A manual run verifies the signed build without creating a tag or release.
+  workflow_dispatch:
   push:
     tags:
       - 'v*'
@@ -10,6 +12,7 @@ permissions:
 
 jobs:
   release:
+    if: github.event_name == 'push' || github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -30,57 +33,53 @@ jobs:
 
       - name: Configure Official Release Keystore
         env:
-          SIGNING_MAIN: ${{ secrets.MAIN }}
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
           STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
-          if [ -n "$KEYSTORE_BASE64" ] && [ -n "$STORE_PASSWORD" ] && [ -n "$KEY_ALIAS" ] && [ -n "$KEY_PASSWORD" ]; then
-            printf '%s' "$KEYSTORE_BASE64" | tr -d '\r\n ' | base64 --decode > haut-box-release.jks
-            printf "storeFile=haut-box-release.jks\nstorePassword=%s\nkeyAlias=%s\nkeyPassword=%s\n" \
-              "$STORE_PASSWORD" "$KEY_ALIAS" "$KEY_PASSWORD" > keystore.properties
-            echo "Official release keystore configured (4-secret mode)."
-          elif [ -n "$SIGNING_MAIN" ]; then
-            python3 - <<'PY'
-          import base64, json, os, sys
-          raw = os.environ["SIGNING_MAIN"].strip()
-          try:
-              obj = json.loads(raw)
-              alias = obj["alias"].strip()
-              pw = obj["pass"].strip()
-              jks = base64.b64decode("".join(obj["jks"].split()))
-          except Exception as e:
-              print(f"::error::Secret MAIN is not a valid signing JSON bundle: {e}")
-              sys.exit(1)
-          print(f"::add-mask::{pw}")
-          with open("haut-box-release.jks", "wb") as f:
-              f.write(jks)
-          with open("keystore.properties", "w", encoding="ascii") as f:
-              f.write(f"storeFile=haut-box-release.jks\nstorePassword={pw}\nkeyAlias={alias}\nkeyPassword={pw}\n")
-          print("Official release keystore configured (MAIN bundle mode).")
-          PY
-          else
-            echo "::error::Missing official signing secrets! Set secret MAIN (JSON bundle) or the 4 secrets (KEYSTORE_BASE64, STORE_PASSWORD, KEY_ALIAS, KEY_PASSWORD)."
-            exit 1
-          fi
+          set -euo pipefail
+          umask 077
+          for key in KEYSTORE_BASE64 STORE_PASSWORD KEY_ALIAS KEY_PASSWORD; do
+            if [[ -z "${!key}" ]]; then
+              echo "::error::Missing repository secret: $key"
+              exit 1
+            fi
+          done
+          printf '%s' "$KEYSTORE_BASE64" | base64 --decode > haut-box-release.jks
+          printf 'storeFile=haut-box-release.jks\nstorePassword=%s\nkeyAlias=%s\nkeyPassword=%s\n' \
+            "$STORE_PASSWORD" "$KEY_ALIAS" "$KEY_PASSWORD" > keystore.properties
 
-      - name: Build Universal Release APK
+      - name: Build and verify official APK
         run: |
+          set -euo pipefail
           ./gradlew assembleRelease --no-daemon
-          TAG="${GITHUB_REF_NAME}"
-          cp app/build/outputs/apk/release/app-release.apk "haut-box-${TAG}-universal.apk"
-          ls -lh "haut-box-${TAG}-universal.apk"
-          APKSIGNER="$(ls -d "${ANDROID_HOME}/build-tools/"*/apksigner | sort -V | tail -n 1)"
-          CERTS="$("$APKSIGNER" verify --print-certs "haut-box-${TAG}-universal.apk")"
-          echo "$CERTS"
-          if echo "$CERTS" | grep -q "CN=Android Debug"; then
-            echo "::error::Refusing to publish debug-signed Release APK!"
+          OUT=app/build/outputs/apk/release
+          APK="$OUT/app-release.apk"
+          VERSION=$(jq -er '.elements[0].versionName' "$OUT/output-metadata.json")
+          if [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF_NAME" != "v$VERSION" ]]; then
+            echo "::error::Release tag must match v$VERSION"
             exit 1
           fi
+          APKSIGNER=$(find "$ANDROID_HOME/build-tools" -name apksigner -type f | sort -V | tail -n 1)
+          CERTS=$("$APKSIGNER" verify --print-certs "$APK")
+          EXPECTED=5581878a92accd6aaf7519273e2d32a601dc3ff4fd9e7b69bdbddc098764da86
+          ACTUAL=$(sed -n 's/^Signer #[0-9]* certificate SHA-256 digest: //p' <<< "$CERTS")
+          if [[ "$ACTUAL" != "$EXPECTED" ]]; then
+            echo "::error::APK signer does not match the official HAUT BOX certificate"
+            exit 1
+          fi
+          echo "Verified HAUT BOX v$VERSION signing certificate SHA-256: $ACTUAL"
+          cp "$APK" "haut-box-v$VERSION-universal.apk"
+
+      - name: Remove signing material
+        if: always()
+        run: rm -f -- keystore.properties haut-box-release.jks
 
       - name: Publish GitHub Release
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
           generate_release_notes: true
+          fail_on_unmatched_files: true
           files: haut-box-*-universal.apk
