@@ -24,7 +24,7 @@ jobs:
       - name: Run Unit & UI Tests
         run: |
           chmod +x gradlew
-          ./gradlew testDebugUnitTest --no-daemon
+          python3 .github/run_tests.py
 
       - name: Assemble Release APK & Audit Size
         run: |

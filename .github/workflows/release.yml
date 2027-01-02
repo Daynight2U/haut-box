@@ -29,7 +29,7 @@ jobs:
       - name: Verify All Tests
         run: |
           chmod +x gradlew
-          ./gradlew testDebugUnitTest --no-daemon
+          python3 .github/run_tests.py
 
       - name: Configure Official Release Keystore
         env:
